@@ -10,7 +10,11 @@ PRIMARY_WISHES_MARKERS = [
     "nomadan yetib", "o'qib eshittir", "oqib eshittir", "tabriknoma",
     "tinglang", "quloq tuting", "eshiting", "maktub", "yuragimning",
     "sizga atalgan", "siz uchun maxsus", "dildan chiqqan", "chin dildan",
-    "tilaklarimizni", "tilaklarimni", "sherimiz", "she'rimiz"
+    "tilaklarimizni", "tilaklarimni", "sherimiz", "she'rimiz",
+    "tabrik bor", "dil izhori", "tilaklarimiz bor", "she'r bor",
+    "maktub bor", "tabrikka o'tsak", "tabrik so'zlari", "ezgu tilak",
+    "qutlaymiz", "chin ko'ngildan", "tabriklaymiz", "tabriklayman",
+    "quloq soling", "sizni tabriklab", "bir daqiqa tinglang"
 ]
 
 GENERAL_WISHES_KEYWORDS = [
@@ -54,7 +58,7 @@ class HeuristicConversationAnalyzer(BaseConversationAnalyzer):
 
         if not segments or total_duration <= 0:
             return StageAnalysisResult(
-                wishes_start_seconds=round(total_duration * 0.3, 1),
+                wishes_start_seconds=round(min(35.0, total_duration * 0.18), 1),
                 call_ending_start_seconds=round(total_duration * 0.75, 1),
                 wishes_confidence=0.3,
                 call_ending_confidence=0.3,
@@ -66,8 +70,8 @@ class HeuristicConversationAnalyzer(BaseConversationAnalyzer):
         wishes_idx = None
         ending_idx = None
 
-        # Introductory banter in birthday calls usually lasts at least 15-30s
-        min_wishes_time = 18.0 if total_duration > 60.0 else 4.0
+        # Introductory banter in birthday calls usually lasts at least 8-20s
+        min_wishes_time = 8.0 if total_duration > 40.0 else 2.0
 
         # Phase 1: Search for primary wish markers after introductory banter
         for i, seg in enumerate(segments):
@@ -100,7 +104,7 @@ class HeuristicConversationAnalyzer(BaseConversationAnalyzer):
         if wishes_idx is not None:
             wishes_start = segments[wishes_idx].start_seconds
         else:
-            wishes_start = round(total_duration * 0.30, 1)
+            wishes_start = round(min(40.0, total_duration * 0.18), 1)
             warnings.append("Tug'ilgan kun tilaklari qismi aniq topilmadi, standart oraliq tavsiya etildi.")
 
         # Phase 4: Search forward for wish conclusion / poem end (at least 12s after wishes_start)

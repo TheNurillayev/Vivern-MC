@@ -72,8 +72,8 @@ class AudioProductionRenderer:
         # Convert music volume db to linear gain (-17 dB is approx 0.1413 for audible studio background)
         linear_gain = round(10 ** (music_volume_db / 20.0), 4)
 
-        # 1.8-second seamless crossfade between background music sections
-        cf_dur = 1.8
+        # 1.0-second seamless responsive crossfade between background music sections
+        cf_dur = 1.0
         cf_half = cf_dur / 2.0
 
         dur1 = round(max(2.0, wishes_t + cf_half), 3)
@@ -87,11 +87,11 @@ class AudioProductionRenderer:
         st1 = round(max(0.0, wishes_t - cf_half), 3)
         d1 = round(min(cf_dur, max(0.2, dur1 - st1)), 3)
 
-        d2_in = round(min(cf_dur, max(0.2, dur2 * 0.4)), 3)
+        d2_in = round(min(0.8, max(0.2, dur2 * 0.3)), 3)
         st2_out = round(max(0.0, dur2 - cf_dur), 3)
         d2_out = round(min(cf_dur, max(0.2, dur2 - st2_out)), 3)
 
-        d3_in = round(min(cf_dur, max(0.2, dur3 * 0.4)), 3)
+        d3_in = round(min(0.8, max(0.2, dur3 * 0.3)), 3)
 
         filter_complex = (
             f"[0:a]atrim=0:{intro_dur},asetpts=PTS-STARTPTS,afade=t=out:st={max(0.0, intro_dur - 0.5)}:d=0.5,aformat=sample_rates=44100:channel_layouts=stereo[a_intro];"

@@ -40,31 +40,40 @@ class VideoRenderer:
     - Completes 10-minute video generation in 10-25 seconds total without CPU starvation.
     """
 
+    # 12 Studio transitions from CapCut/VN specifications (Images 4 & 5).
+    # All effects preserve 100% picture clarity and sharpness — zero pixelation or muddy static blurs.
     EFFECTS = [
-        # 0: Light (Flash & Brightness pulse)
-        "fade=t=in:st=0:d=0.6,eq=brightness='0.22*max(0,1-t*2)':contrast=1.12,scale=720:1280,format=yuv420p",
-        # 1: Blur (Defocus to sharp focus)
-        "gblur=sigma=16:steps=2,fade=t=in:st=0:d=0.7,scale=720:1280,format=yuv420p",
-        # 2: Pixelate (Pixelize into clarity)
-        "scale=45:80:flags=neighbor,scale=720:1280:flags=neighbor,fade=t=in:st=0:d=0.7,format=yuv420p",
-        # 3: Circle (Radial vignette reveal)
-        "vignette=PI/3,fade=t=in:st=0:d=0.7,scale=720:1280,format=yuv420p",
-        # 4: Push (Smooth slide push pan)
-        "crop=w=iw-80:h=ih:x='(t/4)*80':y=0,scale=720:1280,format=yuv420p",
-        # 5: Rotate 1 (Subtle dynamic tilt spin)
-        "rotate='min(0.06,max(-0.06,(1-t*2)*0.06))':ow=720:oh=1280:fillcolor=black,scale=720:1280,format=yuv420p",
-        # 6: Black (Cinematic fade through black)
-        "fade=t=in:st=0:d=0.6:color=black,scale=720:1280,format=yuv420p",
-        # 7: White (Clean flash fade through white)
-        "fade=t=in:st=0:d=0.6:color=white,scale=720:1280,format=yuv420p",
-        # 8: Zoom 1 (Ken Burns slow zoom in)
-        "scale=720*1.12:1280*1.12,crop=720:1280:x='(iw-ow)/2+t*3':y='(ih-oh)/2+t*5',format=yuv420p",
-        # 9: Zoom 2 (Ken Burns slow zoom out)
-        "scale=720*1.12:1280*1.12,crop=720:1280:x='(iw-ow)/2-t*3':y='(ih-oh)/2-t*5',format=yuv420p",
-        # 10: Dissolve 1 (Smooth cross dissolve)
-        "fade=t=in:st=0:d=0.75,scale=720:1280,format=yuv420p",
-        # 11: Dissolve 2 (Warm saturation glow dissolve)
-        "eq=saturation='1.25+0.2*sin(t*2)':contrast=1.1,fade=t=in:st=0:d=0.7,scale=720:1280,format=yuv420p"
+        # 0: Light Flash (Warm brightness pulse at cut, returning to crystal clarity in 0.35s)
+        "fade=t=in:st=0:d=0.35,eq=brightness='0.22*max(0,1-t*3.5)':contrast=1.08,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 1: Circle / Iris Reveal (Smooth radial vignette opening up to full screen in 0.4s)
+        "vignette='(PI/2.5)*min(1,t*2.8)',fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 2: Slide Push (Smooth dynamic vertical push-in pan into frame)
+        "crop=w=iw:h=ih-60:x=0:y='max(0,60*(1-t*2.5))',scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 3: Rotate 1 / Cinematic Tilt (Subtle 2-degree dynamic tilt leveling out in 0.4s)
+        "rotate='max(0,0.04*(1-t*2.8))':ow=720:oh=1280:fillcolor=black,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 4: Black Dip (Cinematic fade-in through deep black)
+        "fade=t=in:st=0:d=0.4:color=black,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 5: White Flash (High-energy studio white flash transition)
+        "fade=t=in:st=0:d=0.35:color=white,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 6: Zoom 1 (Ken Burns slow zoom in, 100% sharp throughout)
+        "scale=720*1.10:1280*1.10:flags=lanczos,crop=720:1280:x='(iw-ow)/2+t*3':y='(ih-oh)/2+t*4',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 7: Zoom 2 (Ken Burns slow zoom out, 100% sharp throughout)
+        "scale=720*1.10:1280*1.10:flags=lanczos,crop=720:1280:x='(iw-ow)/2-t*3':y='(ih-oh)/2-t*4',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 8: Dissolve 1 (Smooth, elegant cross-dissolve)
+        "fade=t=in:st=0:d=0.45,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 9: Dissolve 2 / Golden Glow (Warm vibrant saturation pulse at transition cut)
+        "eq=saturation='1.0+0.35*max(0,1-t*3)':contrast=1.06,fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 10: Push Right (Smooth horizontal slide-in transition)
+        "crop=w=iw-60:h=ih:x='max(0,60*(1-t*2.5))':y=0,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        # 11: Sunbeam Flare (Warm lens flare pulse)
+        "eq=brightness='0.16*max(0,1-t*3.2)':saturation=1.12,fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p"
+    ]
+
+    # Clean, crystal-clear motion filters for the remaining 2/3 of photos (zero degradation)
+    CLEAN_EFFECTS = [
+        "scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2+t*2':y='(ih-oh)/2+t*2.5',fade=t=in:st=0:d=0.35,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2-t*2':y='(ih-oh)/2-t*2.5',fade=t=in:st=0:d=0.35,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "fade=t=in:st=0:d=0.4,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p"
     ]
 
     def create_photo_composite(
@@ -74,36 +83,43 @@ class VideoRenderer:
         target_w: int = 720,
         target_h: int = 1280
     ) -> str:
-        """Ultra-fast composite generation (2ms per photo)."""
+        """
+        Ultra-high-quality 9:16 vertical composite generator.
+        - Foreground: Preserves 100% original sharpness, crystal-clear details using Lanczos resampling.
+        - Background: Rich optical ambient bokeh blur with subtle dark gradient (0.30 blend).
+        - Quality: High-bitrate JPEG (quality=96, subsampling=0) ensuring zero color degradation.
+        """
         with Image.open(photo_path) as orig:
             img = ImageOps.exif_transpose(orig).convert("RGB")
 
-            # Fast downsample blur
-            small_w, small_h = 180, 320
-            bg_scale = max(small_w / img.width, small_h / img.height)
+            # 1. Background Bokeh: Scale to cover target_w x target_h, optical Gaussian blur
+            bg_w, bg_h = 360, 640
+            bg_scale = max(bg_w / img.width, bg_h / img.height)
             bw = int(img.width * bg_scale)
             bh = int(img.height * bg_scale)
-            bg_small = img.resize((bw, bh), Image.Resampling.BILINEAR)
+            bg_small = img.resize((bw, bh), Image.Resampling.LANCZOS)
 
-            left_s = (bw - small_w) // 2
-            top_s = (bh - small_h) // 2
-            bg_small = bg_small.crop((left_s, top_s, left_s + small_w, top_s + small_h))
-            bg_small = bg_small.filter(ImageFilter.GaussianBlur(radius=4))
+            left_s = (bw - bg_w) // 2
+            top_s = (bh - bg_h) // 2
+            bg_small = bg_small.crop((left_s, top_s, left_s + bg_w, top_s + bg_h))
+            bg_small = bg_small.filter(ImageFilter.GaussianBlur(radius=18))
 
-            bg = bg_small.resize((target_w, target_h), Image.Resampling.BILINEAR)
+            bg = bg_small.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
-            dark_overlay = Image.new("RGB", (target_w, target_h), (0, 0, 0))
-            bg = Image.blend(bg, dark_overlay, 0.38)
+            # Subtle dark overlay so the main photo pops with high contrast
+            dark_overlay = Image.new("RGB", (target_w, target_h), (8, 10, 18))
+            bg = Image.blend(bg, dark_overlay, 0.30)
 
-            fg_max_w, fg_max_h = target_w - 50, target_h - 120
+            # 2. Foreground: Crisp, high-detail photo with Lanczos resampling
+            fg_max_w, fg_max_h = target_w - 40, target_h - 100
             fg = img.copy()
-            fg.thumbnail((fg_max_w, fg_max_h), Image.Resampling.BILINEAR)
+            fg.thumbnail((fg_max_w, fg_max_h), Image.Resampling.LANCZOS)
 
             paste_x = (target_w - fg.width) // 2
             paste_y = (target_h - fg.height) // 2
             bg.paste(fg, (paste_x, paste_y))
 
-            bg.save(output_path, "JPEG", quality=88, optimize=False)
+            bg.save(output_path, "JPEG", quality=96, subsampling=0, optimize=True)
             return output_path
 
     def render_video(
@@ -153,9 +169,9 @@ class VideoRenderer:
                 if raw_hdur > 0:
                     host_vf = (
                         "split[hv_bg][hv_fg];"
-                        "[hv_bg]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,boxblur=15:5,colorchannelmixer=aa=1:rr=0.4:gg=0.4:bb=0.4[hv_blur];"
-                        "[hv_fg]scale=720:1280:force_original_aspect_ratio=decrease[hv_scaled];"
-                        "[hv_blur][hv_scaled]overlay=(W-w)/2:(H-h)/2,scale=720:1280,format=yuv420p"
+                        "[hv_bg]scale=720:1280:force_original_aspect_ratio=increase:flags=lanczos,crop=720:1280,boxblur=15:5,colorchannelmixer=aa=1:rr=0.4:gg=0.4:bb=0.4[hv_blur];"
+                        "[hv_fg]scale=720:1280:force_original_aspect_ratio=decrease:flags=lanczos[hv_scaled];"
+                        "[hv_blur][hv_scaled]overlay=(W-w)/2:(H-h)/2,scale=720:1280:flags=lanczos,unsharp=3:3:0.4:3:3:0.0,format=yuv420p"
                     )
                     cmd_promo = [
                         ffmpeg_bin, "-y",
@@ -165,8 +181,8 @@ class VideoRenderer:
                         "-an",
                         "-filter_complex", host_vf,
                         "-c:v", "libx264",
-                        "-preset", "ultrafast",
-                        "-crf", "24",
+                        "-preset", "veryfast",
+                        "-crf", "20",
                         "-pix_fmt", "yuv420p",
                         "-r", str(fps),
                         promo_clip
@@ -182,10 +198,10 @@ class VideoRenderer:
                     "-loop", "1",
                     "-t", str(promo_target_dur),
                     "-i", composite_paths[0],
-                    "-vf", "scale=720*1.08:1280*1.08,crop=720:1280:x='(iw-ow)/2+t*2':y='(ih-oh)/2+t*3',format=yuv420p",
+                    "-vf", "scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2+t*2':y='(ih-oh)/2+t*2.5',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
                     "-c:v", "libx264",
-                    "-preset", "ultrafast",
-                    "-crf", "24",
+                    "-preset", "veryfast",
+                    "-crf", "19",
                     "-pix_fmt", "yuv420p",
                     "-r", str(fps),
                     promo_clip
@@ -199,22 +215,27 @@ class VideoRenderer:
                 "-loop", "1",
                 "-t", str(intro_photo_dur),
                 "-i", composite_paths[0],
-                "-vf", "fade=t=in:st=0:d=0.6,scale=720*1.08:1280*1.08,crop=720:1280:x='(iw-ow)/2-t*2':y='(ih-oh)/2-t*3',format=yuv420p",
+                "-vf", "fade=t=in:st=0:d=0.5,scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2-t*2':y='(ih-oh)/2-t*2',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
                 "-c:v", "libx264",
-                "-preset", "ultrafast",
-                "-crf", "24",
+                "-preset", "veryfast",
+                "-crf", "19",
                 "-pix_fmt", "yuv420p",
                 "-r", str(fps),
                 intro_photo_clip
             ]
             subprocess.run(cmd_intro_p, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
-            # Step 4: Encode each unique photo ONCE with rotating effects
-            # (15 photos = 15 encodes total, taking ~3-4 seconds, regardless of whether video is 3m or 10m!)
+            # Step 4: Encode each unique photo ONCE
+            # Har 3 ta rasmdan bittasida effect qo'yiladi (every 3rd photo has a studio transition effect,
+            # the remaining 2 out of 3 photos are clean, sharp, high-definition with gentle motion)
             num_unique = len(composite_paths)
             def encode_single_photo(idx: int) -> str:
                 comp_img = composite_paths[idx]
-                effect_vf = self.EFFECTS[idx % len(self.EFFECTS)]
+                if idx % 3 == 2:
+                    effect_vf = self.EFFECTS[(idx // 3) % len(self.EFFECTS)]
+                else:
+                    effect_vf = self.CLEAN_EFFECTS[idx % len(self.CLEAN_EFFECTS)]
+
                 out_path = os.path.join(td, f"unique_{idx:03d}.mp4")
                 cmd_u = [
                     ffmpeg_bin, "-y",
@@ -223,9 +244,9 @@ class VideoRenderer:
                     "-i", comp_img,
                     "-vf", effect_vf,
                     "-c:v", "libx264",
-                    "-preset", "ultrafast",
+                    "-preset", "veryfast",
                     "-tune", "stillimage",
-                    "-crf", "24",
+                    "-crf", "19",
                     "-pix_fmt", "yuv420p",
                     "-r", str(fps),
                     out_path
