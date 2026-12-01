@@ -56,10 +56,34 @@
       sessionStorage.setItem("vivern_user", JSON.stringify(currentUser));
 
       renderUserProfile();
+      if (window.VivernSeasons) {
+        const enabled = currentUser.seasonal_effects_enabled !== undefined
+          ? Boolean(currentUser.seasonal_effects_enabled)
+          : undefined;
+        window.VivernSeasons.init(enabled);
+      }
     } catch (err) {
       console.error("Auth error:", err);
       showGlobalError("Kirishda xatolik: " + err.message);
     }
+  }
+
+  async function refreshUserInfo() {
+    try {
+      const activeToken = authToken || sessionStorage.getItem("vivern_token");
+      if (!activeToken) return;
+      const res = await fetch("/api/auth/me", {
+        headers: { "Authorization": `Bearer ${activeToken}` }
+      });
+      if (res.ok) {
+        const u = await res.json();
+        if (u && u.id) {
+          currentUser = u;
+          sessionStorage.setItem("vivern_user", JSON.stringify(currentUser));
+          renderUserProfile();
+        }
+      }
+    } catch (e) {}
   }
 
   function showGlobalError(msg) {
@@ -140,6 +164,10 @@
         accAvatar.style.backgroundImage = "none";
         accAvatar.textContent = "👤";
       }
+    }
+    const accTotalOrders = document.getElementById("acc-total-orders");
+    if (accTotalOrders && typeof currentUser.completed_orders_count === "number") {
+      accTotalOrders.textContent = `${currentUser.completed_orders_count} ta`;
     }
   }
 
@@ -361,6 +389,13 @@
       const currentTheme = localStorage.getItem("vivern_theme") || "dark";
       themeToggle.checked = currentTheme === "light";
     }
+    const seasonalToggle = document.getElementById("setting-toggle-seasonal");
+    if (seasonalToggle) {
+      const userVal = currentUser && typeof currentUser.seasonal_effects_enabled === "boolean"
+        ? currentUser.seasonal_effects_enabled
+        : (localStorage.getItem("vivern_seasonal_enabled") !== "false");
+      seasonalToggle.checked = userVal;
+    }
     if (modal) modal.classList.remove("hidden");
   };
 
@@ -371,6 +406,30 @@
 
   window.toggleNotificationsSetting = function (e) {
     localStorage.setItem("vivern_notifications_enabled", e.target.checked);
+  };
+
+  window.toggleSeasonalSetting = async function (e) {
+    const enabled = Boolean(e.target.checked);
+    localStorage.setItem("vivern_seasonal_enabled", String(enabled));
+    if (currentUser) currentUser.seasonal_effects_enabled = enabled;
+    if (window.VivernSeasons) {
+      window.VivernSeasons.setUserEnabled(enabled);
+    }
+    try {
+      const activeToken = authToken || sessionStorage.getItem("vivern_token");
+      if (activeToken) {
+        await fetch("/api/auth/profile/toggle-seasonal", {
+          method: "PATCH",
+          headers: {
+            "Authorization": `Bearer ${activeToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ enabled })
+        });
+      }
+    } catch (err) {
+      console.warn("Could not sync seasonal setting:", err);
+    }
   };
 
   // Day mode / Night mode (Image 1)
@@ -696,28 +755,33 @@
 
     try {
       const activeToken = authToken || sessionStorage.getItem("vivern_token");
-      const orders = await fetchSafeJson("/api/orders/my", {
+      const orders = await fetchSafeJson("/api/orders/my?include_deleted=true", {
         headers: { "Authorization": `Bearer ${activeToken}` }
       });
 
       const completed = orders.filter(o => o.status === "completed");
+      const accTotalEl = document.getElementById("acc-total-orders");
+      if (accTotalEl) accTotalEl.textContent = `${completed.length} ta`;
 
       if (completed.length === 0) {
         content.innerHTML = `
           <div style="text-align: center; padding: 30px 15px; color: var(--text-muted);">
             <div style="font-size: 2.5rem; margin-bottom: 8px;">📋</div>
-            <div style="font-weight: 600; color: #fff;">Hozircha tayyorlangan buyurtmalar yo'q</div>
-            <div style="font-size: 0.8rem; margin-top: 4px;">Birinchi audio montajingizni yarating!</div>
+            <div style="font-weight: 600; color: var(--text-main);">Hozircha tayyorlangan buyurtmalar yo'q</div>
+            <div style="font-size: 0.8rem; margin-top: 4px;">Birinchi audio yoki video tabrikingizni yarating!</div>
           </div>
         `;
         return;
       }
 
-      // Item 1: Faqatgina nomi va tayyorlangan sanasi
       content.innerHTML = `
         <div style="display: flex; flex-direction: column; gap: 8px;">
           ${completed.map((o) => {
-            const title = o.audio_title && o.audio_title.trim() ? escapeHtml(o.audio_title) : `Audio #${o.id.substring(0, 8)}`;
+            const typeIcon = o.is_video_mode ? "🎬" : "🎵";
+            const defaultPrefix = o.is_video_mode ? "Video" : "Audio";
+            const title = o.audio_title && o.audio_title.trim()
+              ? escapeHtml(o.audio_title)
+              : `${defaultPrefix} #${o.id.substring(0, 8)}`;
             const dateStr = o.completed_at ? new Date(o.completed_at).toLocaleString("uz-UZ", {
               year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"
             }) : (o.created_at ? new Date(o.created_at).toLocaleString("uz-UZ", {
@@ -725,10 +789,10 @@
             }) : "Noma'lum");
 
             return `
-              <div style="background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center;">
+              <div style="background: rgba(128, 128, 128, 0.08); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center;">
                 <div style="min-width: 0; flex: 1;">
-                  <div style="font-weight: 700; font-size: 0.92rem; color: #fff; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">
-                    🎵 ${title}
+                  <div style="font-weight: 700; font-size: 0.92rem; color: var(--text-main); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">
+                    ${typeIcon} ${title}
                   </div>
                   <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 3px;">
                     📅 ${dateStr}
@@ -1366,19 +1430,11 @@
       const hasFreeTrial = (!isPaused) && (remaining > 0);
 
       if (!hasFreeTrial) {
-        currentUser.coins = Math.max(0, (currentUser.coins || 0) - 10);
+        const cost = isVideoModeActive ? 20 : 10;
+        currentUser.coins = Math.max(0, (currentUser.coins || 0) - cost);
       }
       renderUserProfile();
-
-      // Refresh /api/auth/me in background
-      fetch("/api/auth/me", {
-        headers: { "Authorization": `Bearer ${authToken}` }
-      }).then(r => r.json()).then(u => {
-        if (u && u.id) {
-          currentUser = u;
-          renderUserProfile();
-        }
-      }).catch(() => {});
+      refreshUserInfo();
 
       // Switch to orders history
       switchTab("orders");
@@ -1536,9 +1592,7 @@
 
       closeDeleteOrderModal();
       await loadOrders(false);
-      if (typeof loadUserProfile === "function") {
-        await loadUserProfile();
-      }
+      await refreshUserInfo();
     } catch (err) {
       alert("Xatolik: " + err.message);
     } finally {
@@ -1549,17 +1603,22 @@
     }
   };
 
+  const expandedOrderIds = new Set();
+
   window.toggleOrderActionButtons = function (orderId) {
     const row = document.getElementById(`order-actions-${orderId}`);
     if (!row) return;
-    if (row.style.display === "none") {
+    if (row.style.display === "none" || !row.style.display) {
       row.style.display = "flex";
+      expandedOrderIds.add(orderId);
     } else {
       row.style.display = "none";
+      expandedOrderIds.delete(orderId);
     }
   };
 
   let pollTimer = null;
+  let lastActiveCount = 0;
   window.loadOrders = async function (isAutoPoll = false) {
     if (pollTimer) clearTimeout(pollTimer);
     const listEl = document.getElementById("orders-list");
@@ -1577,11 +1636,6 @@
       if (!res.ok) throw new Error("Buyurtmalarni yuklab bo'lmadi");
       const orders = await res.json();
 
-      const totalOrdersEl = document.getElementById("acc-total-orders");
-      if (totalOrdersEl && Array.isArray(orders)) {
-        totalOrdersEl.textContent = `${orders.length} ta`;
-      }
-
       if (orders.length === 0) {
         listEl.innerHTML = `
           <div style="text-align: center; padding: 40px 20px; color: var(--text-muted);">
@@ -1594,6 +1648,7 @@
       }
 
       let hasActiveOrders = false;
+      let activeCount = 0;
 
       listEl.innerHTML = orders.map((o) => {
         let statusBadge = '<span class="badge-tag" style="background:var(--accent-blue);">Kutilmoqda</span>';
@@ -1603,6 +1658,7 @@
           statusBadge = '<span class="badge-tag" style="background:var(--danger-color);">Xatolik</span>';
         } else if (!["completed", "failed", "cancelled"].includes(o.status)) {
           hasActiveOrders = true;
+          activeCount++;
           let stageText = "Tayyorlanmoqda...";
           if (o.status === "transcribing") stageText = "🎙️ Suhbat tahlil qilinmoqda...";
           else if (o.status === "analysing") stageText = "🧠 Tilaklar aniqlanmoqda...";
@@ -1616,7 +1672,9 @@
           month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"
         });
 
-        const dlUrl = `/api/orders/${o.id}/download`;
+        const streamAudioUrl = `/api/orders/${o.id}/stream-audio`;
+        const streamVideoUrl = `/api/orders/${o.id}/stream-video`;
+        const isActionsOpen = expandedOrderIds.has(o.id);
 
         return `
           <div class="card" style="margin-bottom: 12px; padding: 16px;">
@@ -1635,7 +1693,13 @@
                 </div>
                 <div style="font-size: 0.75rem; color: var(--text-muted);">${dateStr}</div>
               </div>
-              ${statusBadge}
+              ${o.status === "completed" ? `
+                <button type="button" class="btn-order-pencil" onclick="toggleOrderActionButtons('${o.id}')" title="Amallar (Yuklab olish / O'chirish)">
+                  <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
+                  </svg>
+                </button>
+              ` : statusBadge}
             </div>
             <div style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 10px; width: 100%; overflow: hidden;">
               <div class="order-text-row">
@@ -1649,16 +1713,21 @@
               <div style="margin-top: 10px;">
                 ${o.is_video_mode ? `
                   <div style="margin-bottom: 10px; text-align: center;">
-                    <div style="position: relative; max-width: 125px; margin: 0 auto; border-radius: 12px; overflow: hidden; background: #000; border: 1.5px solid rgba(236, 72, 153, 0.45); box-shadow: 0 4px 14px rgba(0,0,0,0.45);">
-                      <video id="video-player-${o.id}" playsinline preload="metadata" controls style="width: 100%; max-height: 130px; object-fit: contain; display: block;">
-                        <source src="/api/orders/${o.id}/download-video" type="video/mp4">
-                        Brauzeringiz videoni qo'llab-quvvatlamaydi.
-                      </video>
-                    </div>
+                    ${o.has_video ? `
+                      <div style="position: relative; width: 170px; aspect-ratio: 9 / 16; max-height: 260px; margin: 0 auto; border-radius: 12px; overflow: hidden; background: #000; border: 1.5px solid rgba(236, 72, 153, 0.45); box-shadow: 0 4px 14px rgba(0,0,0,0.45);">
+                        <video id="video-player-${o.id}" src="${streamVideoUrl}" playsinline webkit-playsinline preload="metadata" controls style="width: 100%; height: 100%; object-fit: contain; display: block; background: #000;">
+                          Brauzeringiz videoni qo'llab-quvvatlamaydi.
+                        </video>
+                      </div>
+                    ` : `
+                      <div style="padding: 12px; border-radius: 10px; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.25); color: var(--text-muted); font-size: 0.78rem;">
+                        🎬 Video fayl server xotirasida saqlanish muddati tugagan yoki topilmadi.
+                      </div>
+                    `}
                   </div>
                 ` : ''}
-                <audio controls src="${dlUrl}" style="width:100%; height:36px;"></audio>
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; margin-bottom: 8px;">
+                ${o.has_audio ? `<audio controls preload="metadata" src="${streamAudioUrl}" style="width:100%; height:36px;"></audio>` : ''}
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; margin-bottom: 4px;">
                   <span style="font-size: 0.75rem; color: ${o.delivered_to_telegram ? 'var(--accent-emerald)' : 'var(--accent-gold)'};">
                     ${o.delivered_to_telegram ? '✓ Telegram botingizga ham yuborildi' : (o.is_video_mode ? '📲 Mini App orqali videoni yuklab oling' : '✓ Tayyorlandi')}
                   </span>
@@ -1666,16 +1735,17 @@
                     ✓ Tayyor
                   </span>
                 </div>
-                <div id="order-actions-${o.id}" class="order-action-buttons-row" style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; gap: 8px; flex-wrap: wrap;">
-                  ${o.is_video_mode ? `
-                    <button type="button" onclick="downloadOrderVideo('${o.id}', this, '${escapeHtml(o.audio_title || '')}')" class="btn" style="flex: 1.2; min-width: 125px; padding: 9px 12px; font-size: 0.82rem; font-weight: 700; border-radius: 10px; background: linear-gradient(135deg, #ec4899, #be185d); border: none; color: #fff; cursor: pointer; text-align: center; box-shadow: 0 4px 12px rgba(236, 72, 153, 0.35);">
+                <div id="order-actions-${o.id}" class="order-action-buttons-row" style="display: ${isActionsOpen ? 'flex' : 'none'}; justify-content: space-between; align-items: center; margin-top: 10px; gap: 8px; flex-wrap: wrap;">
+                  ${o.is_video_mode ? (o.has_video ? `
+                    <button type="button" onclick="downloadOrderVideo('${o.id}', this, '${escapeHtml(o.audio_title || '')}')" class="btn" style="flex: 1.4; min-width: 130px; padding: 9px 12px; font-size: 0.82rem; font-weight: 700; border-radius: 10px; background: linear-gradient(135deg, #ec4899, #be185d); border: none; color: #fff; cursor: pointer; text-align: center; box-shadow: 0 4px 12px rgba(236, 72, 153, 0.35);">
                       🎬 Video Yuklash
                     </button>
-                  ` : ''}
-                  <button type="button" onclick="downloadOrderAudio('${o.id}', this, '${escapeHtml(o.audio_title || '')}')" class="btn" style="flex: 1; min-width: 105px; padding: 9px 10px; font-size: 0.82rem; font-weight: 600; border-radius: 10px; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #93c5fd; cursor: pointer; text-align: center;">
-                    ⬇️ MP3 Yuklash
-                  </button>
-                  <button type="button" onclick="promptDeleteOrder('${o.id}')" class="btn" style="flex: 0.5; min-width: 60px; padding: 9px 8px; font-size: 0.82rem; border-radius: 10px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; cursor: pointer; text-align: center;">
+                  ` : '') : (o.has_audio ? `
+                    <button type="button" onclick="downloadOrderAudio('${o.id}', this, '${escapeHtml(o.audio_title || '')}')" class="btn" style="flex: 1.4; min-width: 120px; padding: 9px 10px; font-size: 0.82rem; font-weight: 600; border-radius: 10px; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #93c5fd; cursor: pointer; text-align: center;">
+                      ⬇️ MP3 Yuklash
+                    </button>
+                  ` : '')}
+                  <button type="button" onclick="promptDeleteOrder('${o.id}')" class="btn" style="flex: 1; min-width: 85px; padding: 9px 10px; font-size: 0.82rem; font-weight: 600; border-radius: 10px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; cursor: pointer; text-align: center;">
                     🗑️ O'chirish
                   </button>
                 </div>
@@ -1697,6 +1767,11 @@
           </div>
         `;
       }).join("");
+
+      if (lastActiveCount > activeCount) {
+        refreshUserInfo();
+      }
+      lastActiveCount = activeCount;
 
       // If any order is still processing, poll again in 2 seconds
       if (hasActiveOrders) {

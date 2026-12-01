@@ -1,10 +1,12 @@
 import os
+import re
 import shutil
 import tempfile
 import uuid
+from urllib.parse import quote
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, status
+from fastapi.responses import FileResponse, StreamingResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from backend.app.core.database import get_db
@@ -212,17 +214,112 @@ async def create_order(
 
     return OrderCreateResponse.model_validate(order)
 
+def _build_safe_filename(order: Order, ext: str, prefix: str = "Vivern_MC") -> str:
+    if order.audio_title and order.audio_title.strip():
+        safe_title = re.sub(r'[^\w\s-]', '', order.audio_title).strip()
+        safe_title = re.sub(r'[-\s]+', '_', safe_title)
+        if safe_title:
+            return f"{safe_title}.{ext}"
+    return f"{prefix}_{order.id[:8]}.{ext}"
+
+
+def _media_range_response(
+    file_path: str,
+    media_type: str,
+    filename: str,
+    inline: bool,
+    request: Request
+) -> Response:
+    """Streams audio/video with full HTTP 206 Range support for Android/iOS/Telegram WebView playback and downloads."""
+    file_size = os.path.getsize(file_path)
+    ascii_fallback = re.sub(r'[^A-Za-z0-9_.-]', '_', filename) or "media.bin"
+    disp_type = "inline" if inline else "attachment"
+    content_disp = f'{disp_type}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(filename)}'
+
+    range_header = request.headers.get("range")
+    start = 0
+    end = max(0, file_size - 1)
+    is_partial = False
+
+    if range_header and file_size > 0:
+        m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if m:
+            is_partial = True
+            s_str, e_str = m.group(1), m.group(2)
+            if s_str and e_str:
+                start = int(s_str)
+                end = min(int(e_str), file_size - 1)
+            elif s_str:
+                start = int(s_str)
+                end = file_size - 1
+            elif e_str:
+                suffix_len = int(e_str)
+                start = max(0, file_size - suffix_len)
+                end = file_size - 1
+
+            if start >= file_size or start > end:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{file_size}"}
+                )
+
+    chunk_length = (end - start + 1) if file_size > 0 else 0
+    chunk_size = 512 * 1024  # 512 KB streaming chunks
+
+    async def file_iterator():
+        with open(file_path, "rb") as f:
+            f.seek(start)
+            remaining = chunk_length
+            while remaining > 0:
+                read_bytes = f.read(min(chunk_size, remaining))
+                if not read_bytes:
+                    break
+                remaining -= len(read_bytes)
+                yield read_bytes
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(chunk_length),
+        "Content-Disposition": content_disp,
+        "Cache-Control": "no-cache"
+    }
+    if is_partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        return StreamingResponse(
+            file_iterator(),
+            status_code=206,
+            media_type=media_type,
+            headers=headers
+        )
+
+    return StreamingResponse(
+        file_iterator(),
+        status_code=200,
+        media_type=media_type,
+        headers=headers
+    )
+
+
+def _to_order_detail(o: Order) -> OrderDetailResponse:
+    dto = OrderDetailResponse.model_validate(o)
+    dto.has_video = bool(o.output_video_path and os.path.exists(o.output_video_path) and os.path.getsize(o.output_video_path) > 0)
+    dto.has_audio = bool(o.output_audio_path and os.path.exists(o.output_audio_path) and os.path.getsize(o.output_audio_path) > 0)
+    return dto
+
+
 @router.get("/my", response_model=List[OrderDetailResponse])
 async def get_my_orders(
+    include_deleted: bool = False,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """AT-11: Customer sees only their own orders."""
-    res = await db.execute(
-        select(Order).where(Order.user_id == user.id).order_by(Order.created_at.desc())
-    )
+    """AT-11: Customer sees only their own orders. Pass include_deleted=true for lifetime history."""
+    stmt = select(Order).where(Order.user_id == user.id)
+    if not include_deleted:
+        stmt = stmt.where((Order.is_deleted_by_user == False) | (Order.is_deleted_by_user.is_(None)))
+    res = await db.execute(stmt.order_by(Order.created_at.desc()))
     orders = res.scalars().all()
-    return [OrderDetailResponse.model_validate(o) for o in orders]
+    return [_to_order_detail(o) for o in orders]
 
 @router.get("/library-options")
 async def get_library_options(
@@ -280,11 +377,26 @@ async def get_order_detail(
     if order.user_id != user.id and not user.is_admin:
         raise HTTPException(status_code=403, detail="Forbidden: You do not own this order")
 
-    return OrderDetailResponse.model_validate(order)
+    return _to_order_detail(order)
+
+@router.get("/{order_id}/stream-audio")
+async def stream_output_audio(
+    order_id: str,
+    request: Request,
+    token: Optional[str] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    res = await db.execute(select(Order).where(Order.id == order_id))
+    order = res.scalar_one_or_none()
+    if not order or not order.output_audio_path or not os.path.exists(order.output_audio_path):
+        raise HTTPException(status_code=404, detail="Audio fayl hali tayyor emas yoki topilmadi")
+    filename = _build_safe_filename(order, "mp3", "Vivern_MC")
+    return _media_range_response(order.output_audio_path, "audio/mpeg", filename, inline=True, request=request)
 
 @router.get("/{order_id}/download")
 async def download_output_audio(
     order_id: str,
+    request: Request,
     token: Optional[str] = None,
     db: AsyncSession = Depends(get_db)
 ):
@@ -293,26 +405,27 @@ async def download_output_audio(
     if not order or not order.output_audio_path or not os.path.exists(order.output_audio_path):
         raise HTTPException(status_code=404, detail="Audio fayl hali tayyor emas yoki topilmadi")
 
-    import re
-    if order.audio_title and order.audio_title.strip():
-        safe_title = re.sub(r'[^\w\s-]', '', order.audio_title).strip()
-        safe_title = re.sub(r'[-\s]+', '_', safe_title)
-        filename = f"{safe_title}.mp3" if safe_title else f"Vivern_MC_{order_id[:8]}.mp3"
-    else:
-        filename = f"Vivern_MC_{order_id[:8]}.mp3"
+    filename = _build_safe_filename(order, "mp3", "Vivern_MC")
+    return _media_range_response(order.output_audio_path, "audio/mpeg", filename, inline=False, request=request)
 
-    return FileResponse(
-        order.output_audio_path,
-        media_type="audio/mpeg",
-        filename=filename,
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"'
-        }
-    )
+@router.get("/{order_id}/stream-video")
+async def stream_output_video(
+    order_id: str,
+    request: Request,
+    token: Optional[str] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    res = await db.execute(select(Order).where(Order.id == order_id))
+    order = res.scalar_one_or_none()
+    if not order or not order.output_video_path or not os.path.exists(order.output_video_path):
+        raise HTTPException(status_code=404, detail="Video fayl hali tayyor emas yoki topilmadi")
+    filename = _build_safe_filename(order, "mp4", "Vivern_MC_Video")
+    return _media_range_response(order.output_video_path, "video/mp4", filename, inline=True, request=request)
 
 @router.get("/{order_id}/download-video")
 async def download_output_video(
     order_id: str,
+    request: Request,
     token: Optional[str] = None,
     db: AsyncSession = Depends(get_db)
 ):
@@ -321,22 +434,8 @@ async def download_output_video(
     if not order or not order.output_video_path or not os.path.exists(order.output_video_path):
         raise HTTPException(status_code=404, detail="Video fayl hali tayyor emas yoki topilmadi")
 
-    import re
-    if order.audio_title and order.audio_title.strip():
-        safe_title = re.sub(r'[^\w\s-]', '', order.audio_title).strip()
-        safe_title = re.sub(r'[-\s]+', '_', safe_title)
-        filename = f"{safe_title}.mp4" if safe_title else f"Vivern_MC_Video_{order_id[:8]}.mp4"
-    else:
-        filename = f"Vivern_MC_Video_{order_id[:8]}.mp4"
-
-    return FileResponse(
-        order.output_video_path,
-        media_type="video/mp4",
-        filename=filename,
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"'
-        }
-    )
+    filename = _build_safe_filename(order, "mp4", "Vivern_MC_Video")
+    return _media_range_response(order.output_video_path, "video/mp4", filename, inline=False, request=request)
 
 @router.delete("/{order_id}")
 async def delete_order(
@@ -352,7 +451,7 @@ async def delete_order(
     if order.user_id != user.id and not user.is_admin:
         raise HTTPException(status_code=403, detail="Ruxsat berilmadi: siz bu buyurtma egasi emassiz")
 
-    # Clean up physical files from disk
+    # Clean up physical files from disk to free volume storage
     files_to_clean = [
         order.original_recording_path,
         order.special_music_path,
@@ -375,7 +474,18 @@ async def delete_order(
             except Exception:
                 pass
 
-    await db.delete(order)
+    # Preserve completed order metadata so Account -> "Jami buyurtmalarim" retains all history & count
+    if order.status == "completed":
+        order.is_deleted_by_user = True
+        order.original_recording_path = ""
+        order.special_music_path = ""
+        order.output_audio_path = ""
+        order.output_video_path = ""
+        order.host_video_path = ""
+        order.video_photos_json = "[]"
+    else:
+        await db.delete(order)
+
     await db.commit()
-    return {"success": True, "message": "Buyurtma muvaffaqiyatli o'chirildi"}
+    return {"success": True, "message": "Buyurtma tarixdan o'chirildi"}
 

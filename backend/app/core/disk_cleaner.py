@@ -23,7 +23,7 @@ def get_disk_status():
             "total_mb": total_mb,
             "used_mb": used_mb,
             "used_pct": used_pct,
-            "is_critical": free_mb < 200 or used_pct > 88
+            "is_critical": free_mb < 85 or used_pct > 90
         }
     except Exception as e:
         logger.warning(f"Error checking disk usage: {e}")
@@ -76,7 +76,7 @@ def run_disk_cleanup(force: bool = False):
                 except Exception:
                     pass
 
-    # 3. Clean storage/outputs (keep recent ones, prune older than 24h or if disk is critical keep only last 5)
+    # 3. Clean storage/outputs (keep recent ones; prune oldest beyond last 6 only when genuinely critical or >48h old)
     outputs_dir = storage_path / "outputs"
     if outputs_dir.exists():
         output_files = []
@@ -93,9 +93,9 @@ def run_disk_cleanup(force: bool = False):
         for idx, (f_path, f_mtime, f_size) in enumerate(output_files):
             file_age = now - f_mtime
             should_delete = False
-            if is_crit and idx >= 3:
+            if is_crit and idx >= 6:
                 should_delete = True
-            elif file_age > (24 * 3600) and idx >= 8:
+            elif file_age > (48 * 3600) and idx >= 10:
                 should_delete = True
 
             if should_delete:

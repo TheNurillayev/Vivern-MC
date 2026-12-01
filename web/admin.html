@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Vivern MC - Admin Panel</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=20261128_v2">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261201_v1">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     /* Two Primary Horizontal Admin Navigation Buttons */
@@ -239,6 +239,47 @@
       font-size: 1.15rem;
       color: #fff;
       flex-shrink: 0;
+    }
+    .user-avatar-wrap {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+    }
+    .user-pin-star {
+      position: absolute;
+      bottom: -2px;
+      right: -2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #0f111a;
+      border: 1.5px solid #fbbf24;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+      z-index: 2;
+    }
+    .season-option-card {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 12px 14px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: all 0.2s ease;
+    }
+    .season-option-card:hover {
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .season-option-card.selected {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: var(--accent-gold);
+      box-shadow: 0 4px 14px rgba(245, 158, 11, 0.18);
     }
     .user-compact-info {
       display: flex;
@@ -476,6 +517,20 @@
       background: rgba(255, 255, 255, 0.08);
       color: var(--accent-gold);
     }
+    body.light-theme .fullscreen-modal-header {
+      background: #ede6d8;
+      box-shadow: 0 4px 12px rgba(80, 60, 40, 0.08);
+    }
+    body.light-theme .admin-user-dropdown {
+      background: rgba(255, 255, 255, 0.98);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+    }
+    body.light-theme .user-pin-star {
+      background: #fffbeb;
+    }
+    body.light-theme .season-option-card {
+      background: rgba(0, 0, 0, 0.03);
+    }
   </style>
 </head>
 <body>
@@ -507,7 +562,7 @@
     <div id="admin-content" class="hidden">
       <div id="admin-toast" class="card hidden" style="margin-bottom: 14px; font-weight: 500; font-size: 0.9rem;"></div>
 
-      <!-- Two Primary Horizontal Admin Navigation Buttons (1 on top, 2 directly below it) -->
+      <!-- Primary Horizontal Admin Navigation Buttons -->
       <div class="admin-nav-cards">
         <button id="admin-btn-library" class="admin-nav-card" onclick="toggleAdminSection('library')">
           <div class="admin-nav-left">
@@ -529,6 +584,17 @@
             </div>
           </div>
           <span class="admin-nav-arrow" id="arrow-users">➔</span>
+        </button>
+
+        <button id="admin-btn-seasonal" class="admin-nav-card" onclick="toggleAdminSection('seasonal')">
+          <div class="admin-nav-left">
+            <span class="admin-nav-icon">🌦️</span>
+            <div>
+              <div class="admin-nav-title">Fasliy o'zgarishlar</div>
+              <div class="admin-nav-desc">4 fasl orqa fon effektlari (Bahor, Yoz, Kuz, Qish)</div>
+            </div>
+          </div>
+          <span class="admin-nav-arrow" id="arrow-seasonal">➔</span>
         </button>
       </div>
 
@@ -554,7 +620,7 @@
       <div id="section-users" class="hidden">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
           <div>
-            <h3 style="font-size: 1.1rem; font-weight: 600;">Foydalanuvchilar Ro'yxati</h3>
+            <h3 style="font-size: 1.1rem; font-weight: 600;">Users List</h3>
             <div id="users-count-label" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">Yuklanmoqda...</div>
           </div>
           <div style="display: flex; gap: 8px;">
@@ -576,9 +642,97 @@
           <button id="btn-clear-search" class="user-search-clear hidden" onclick="clearUserSearch()">✕</button>
         </div>
 
-        <!-- Compact Users List Container (Screenshot 3 format) -->
+        <!-- Compact Users List Container -->
         <div id="users-list-container">
           <!-- Rendered by JS -->
+        </div>
+      </div>
+
+      <!-- SECTION 3: Fasliy o'zgarishlar (Item 5) -->
+      <div id="section-seasonal" class="hidden">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <div>
+            <h3 style="font-size: 1.1rem; font-weight: 600;">🌦️ Fasliy o'zgarishlar</h3>
+            <div id="seasonal-status-subtitle" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">Yuklanmoqda...</div>
+          </div>
+          <button onclick="closeCurrentSection()" class="btn-sm" style="background: rgba(255,255,255,0.08); color: var(--text-muted); width: auto;">✕ Yopish</button>
+        </div>
+
+        <div class="card" style="margin-bottom: 14px; padding: 16px;">
+          <div class="toggle-switch-wrapper" style="border: none; padding: 0; background: transparent;">
+            <div>
+              <div style="font-weight: 700; font-size: 0.96rem; color: var(--text-main);">Orqa fon fasliy effektlari</div>
+              <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 3px;">
+                Yoqilganda Mini App va Admin panel orqa fonida faslga mos jonli effektlar ishlaydi
+              </div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="admin-seasonal-enabled-toggle" onchange="updateAdminSeasonalSettings()" checked>
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card" style="padding: 16px;">
+          <div style="font-weight: 700; font-size: 0.92rem; color: var(--text-main); margin-bottom: 10px;">
+            Fasl rejimini tanlang:
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px;" id="admin-season-modes-list">
+            <div class="season-option-card" data-mode="auto" onclick="selectAdminSeasonMode('auto')">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span style="font-size:1.35rem;">🔄</span>
+                <div>
+                  <div style="font-weight:700; font-size:0.9rem;">Avtomatik (Oylar bo'yicha)</div>
+                  <div style="font-size:0.74rem; color:var(--text-muted);">Hozirgi oyga qarab fasl avtomatik o'zgaradi</div>
+                </div>
+              </div>
+              <span class="season-check-badge" style="font-size:0.8rem; color:var(--accent-gold); font-weight:700;"></span>
+            </div>
+
+            <div class="season-option-card" data-mode="spring" onclick="selectAdminSeasonMode('spring')">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span style="font-size:1.35rem;">🌸</span>
+                <div>
+                  <div style="font-weight:700; font-size:0.9rem;">Bahor (Mart, Aprel, May)</div>
+                  <div style="font-size:0.74rem; color:var(--text-muted);">Gullar, yashil barglar va mayin shabada</div>
+                </div>
+              </div>
+              <span class="season-check-badge" style="font-size:0.8rem; color:var(--accent-gold); font-weight:700;"></span>
+            </div>
+
+            <div class="season-option-card" data-mode="summer" onclick="selectAdminSeasonMode('summer')">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span style="font-size:1.35rem;">☀️</span>
+                <div>
+                  <div style="font-weight:700; font-size:0.9rem;">Yoz (Iyun, Iyul, Avgust)</div>
+                  <div style="font-size:0.74rem; color:var(--text-muted);">Quyosh nurlari va yozgi iliq jilo</div>
+                </div>
+              </div>
+              <span class="season-check-badge" style="font-size:0.8rem; color:var(--accent-gold); font-weight:700;"></span>
+            </div>
+
+            <div class="season-option-card" data-mode="autumn" onclick="selectAdminSeasonMode('autumn')">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span style="font-size:1.35rem;">🌧️</span>
+                <div>
+                  <div style="font-weight:700; font-size:0.9rem;">Kuz (Sentyabr, Oktyabr, Noyabr)</div>
+                  <div style="font-size:0.74rem; color:var(--text-muted);">Yomg'ir, shamol va kuzgi barglar</div>
+                </div>
+              </div>
+              <span class="season-check-badge" style="font-size:0.8rem; color:var(--accent-gold); font-weight:700;"></span>
+            </div>
+
+            <div class="season-option-card" data-mode="winter" onclick="selectAdminSeasonMode('winter')">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span style="font-size:1.35rem;">❄️</span>
+                <div>
+                  <div style="font-weight:700; font-size:0.9rem;">Qish (Dekabr, Yanvar, Fevral)</div>
+                  <div style="font-size:0.74rem; color:var(--text-muted);">Mayin yog'ayotgan qor zarralari</div>
+                </div>
+              </div>
+              <span class="season-check-badge" style="font-size:0.8rem; color:var(--accent-gold); font-weight:700;"></span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -626,6 +780,9 @@
         </div>
         <div class="admin-user-menu-item" onclick="adminOpenPaymentHistoryModal()">
           <span>💳</span> To'lovlar tarixi
+        </div>
+        <div class="admin-user-menu-item" id="menu-item-pin" onclick="adminTogglePinUser()" style="color: #fbbf24;">
+          <span>⭐</span> Pin user
         </div>
         <div class="admin-user-menu-item" id="menu-item-block" onclick="adminToggleBlockUser()" style="color: #fca5a5;">
           <span>🚫</span> Block user
@@ -857,6 +1014,13 @@
           return;
         }
 
+        if (window.VivernSeasons) {
+          const uEn = authData.user.seasonal_effects_enabled !== undefined
+            ? Boolean(authData.user.seasonal_effects_enabled)
+            : true;
+          window.VivernSeasons.init(uEn);
+        }
+
         // Show admin navigation cards ONLY (neither section opened automatically)
         document.getElementById("admin-content").classList.remove("hidden");
         closeCurrentSection();
@@ -877,47 +1041,106 @@
     // Toggle Section: Opens section if closed, or closes if already open
     function toggleAdminSection(section) {
       if (currentOpenSection === section) {
-        // Clicking active button toggles it closed
         closeCurrentSection();
         return;
       }
 
-      const btnLib = document.getElementById("admin-btn-library");
-      const btnUsers = document.getElementById("admin-btn-users");
-      const secLib = document.getElementById("section-library");
-      const secUsers = document.getElementById("section-users");
-      const arrLib = document.getElementById("arrow-library");
-      const arrUsers = document.getElementById("arrow-users");
+      closeCurrentSection();
+      currentOpenSection = section;
 
-      if (section === "library") {
-        currentOpenSection = "library";
-        btnLib.classList.add("active");
-        btnUsers.classList.remove("active");
-        arrLib.textContent = "▼";
-        arrUsers.textContent = "➔";
-        secLib.classList.remove("hidden");
-        secUsers.classList.add("hidden");
-        loadCategories();
-      } else if (section === "users") {
-        currentOpenSection = "users";
-        btnUsers.classList.add("active");
-        btnLib.classList.remove("active");
-        arrUsers.textContent = "▼";
-        arrLib.textContent = "➔";
-        secUsers.classList.remove("hidden");
-        secLib.classList.add("hidden");
-        loadUsers();
-      }
+      const btn = document.getElementById(`admin-btn-${section}`);
+      const sec = document.getElementById(`section-${section}`);
+      const arr = document.getElementById(`arrow-${section}`);
+      if (btn) btn.classList.add("active");
+      if (arr) arr.textContent = "▼";
+      if (sec) sec.classList.remove("hidden");
+
+      if (section === "library") loadCategories();
+      else if (section === "users") loadUsers();
+      else if (section === "seasonal") loadSeasonalSettings();
     }
 
     function closeCurrentSection() {
       currentOpenSection = null;
-      document.getElementById("admin-btn-library").classList.remove("active");
-      document.getElementById("admin-btn-users").classList.remove("active");
-      document.getElementById("arrow-library").textContent = "➔";
-      document.getElementById("arrow-users").textContent = "➔";
-      document.getElementById("section-library").classList.add("hidden");
-      document.getElementById("section-users").classList.add("hidden");
+      ["library", "users", "seasonal"].forEach((s) => {
+        document.getElementById(`admin-btn-${s}`)?.classList.remove("active");
+        const arr = document.getElementById(`arrow-${s}`);
+        if (arr) arr.textContent = "➔";
+        document.getElementById(`section-${s}`)?.classList.add("hidden");
+      });
+    }
+
+    /* -------------------------------------------------------------
+       SECTION 3: Fasliy o'zgarishlar Functions
+       ------------------------------------------------------------- */
+    let currentAdminSeasonCfg = { seasonal_enabled: true, seasonal_mode: "auto", effective_season: "winter", server_month: 12 };
+
+    const SEASON_LABELS = {
+      spring: "🌸 Bahor (Gullar, yashil barglar va shabada)",
+      summer: "☀️ Yoz (Quyoshli yoz muhiti)",
+      autumn: "🌧️ Kuz (Yomg'ir va shamol)",
+      winter: "❄️ Qish (Qor yog'ishi)",
+      off: "⏸️ O'chirilgan"
+    };
+
+    function renderSeasonalAdminUI() {
+      const toggle = document.getElementById("admin-seasonal-enabled-toggle");
+      if (toggle) toggle.checked = Boolean(currentAdminSeasonCfg.seasonal_enabled);
+
+      const sub = document.getElementById("seasonal-status-subtitle");
+      if (sub) {
+        const effLabel = SEASON_LABELS[currentAdminSeasonCfg.effective_season] || "";
+        sub.textContent = `Hozirgi oy: ${currentAdminSeasonCfg.server_month}-oy | Faol: ${effLabel}`;
+      }
+
+      document.querySelectorAll(".season-option-card").forEach((card) => {
+        const mode = card.getAttribute("data-mode");
+        const badge = card.querySelector(".season-check-badge");
+        const isSel = mode === currentAdminSeasonCfg.seasonal_mode;
+        card.classList.toggle("selected", isSel);
+        if (badge) badge.textContent = isSel ? "✓ Tanlangan" : "";
+      });
+    }
+
+    async function loadSeasonalSettings() {
+      try {
+        const data = await fetchSafeJson("/api/admin/seasonal-settings", {
+          headers: { "Authorization": `Bearer ${token}` }
+        });
+        currentAdminSeasonCfg = data;
+        renderSeasonalAdminUI();
+      } catch (err) {
+        showAdminNotification("❌ Fasl sozlamalarini yuklab bo'lmadi: " + err.message, "error");
+      }
+    }
+
+    async function updateAdminSeasonalSettings(overrideMode = null) {
+      const enabledEl = document.getElementById("admin-seasonal-enabled-toggle");
+      const seasonal_enabled = enabledEl ? Boolean(enabledEl.checked) : currentAdminSeasonCfg.seasonal_enabled;
+      const seasonal_mode = overrideMode || currentAdminSeasonCfg.seasonal_mode;
+
+      try {
+        const data = await fetchSafeJson("/api/admin/seasonal-settings", {
+          method: "PATCH",
+          headers: {
+            "Authorization": `Bearer ${token}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ seasonal_enabled, seasonal_mode })
+        });
+        currentAdminSeasonCfg = data;
+        renderSeasonalAdminUI();
+        if (window.VivernSeasons) {
+          window.VivernSeasons.setServerConfig(data.seasonal_enabled, data.seasonal_mode);
+        }
+        showAdminNotification("✅ Fasliy o'zgarishlar sozlamasi saqlandi!", "success");
+      } catch (err) {
+        showAdminNotification("❌ Xatolik: " + err.message, "error");
+      }
+    }
+
+    function selectAdminSeasonMode(mode) {
+      updateAdminSeasonalSettings(mode);
     }
 
     /* -------------------------------------------------------------
@@ -1241,22 +1464,39 @@
         return;
       }
 
-      // Compact layout matching Screenshot 3
-      container.innerHTML = users.map(u => {
-        const fullName = `${u.first_name || ""} ${u.last_name || ""}`.trim() || "Noma'lum foydalanuvchi";
-        const initial = (u.first_name || u.username || "U")[0].toUpperCase();
-        const usernameDisplay = u.username ? `@${u.username}` : "username yo'q";
+      // Pinned users always stay at top of Users List
+      const sortedUsers = [...users].sort((a, b) => (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0));
+
+      container.innerHTML = sortedUsers.map(u => {
+        const fullName = escapeHtml(`${u.first_name || ""} ${u.last_name || ""}`.trim() || "Noma'lum foydalanuvchi");
+        const initial = escapeHtml((u.first_name || u.username || "U")[0].toUpperCase());
+        const usernameDisplay = u.username ? `@${escapeHtml(u.username)}` : "username yo'q";
 
         const roleBadge = u.is_admin 
           ? `<span class="user-role-badge role-admin">ADMIN</span>`
           : `<span class="user-role-badge role-user">FOYDALANUVCHI</span>`;
 
-        const avatarHtml = u.avatar_url
+        const avatarCircle = u.avatar_url
           ? `<div class="user-compact-avatar" style="background-image:url('${u.avatar_url}'); background-size:cover; background-position:center; color:transparent;"></div>`
           : `<div class="user-compact-avatar">${initial}</div>`;
 
+        const pinStarHtml = u.is_pinned
+          ? `<span class="user-pin-star" title="Pinned user">
+              <svg viewBox="0 0 24 24" width="11" height="11" fill="#fbbf24">
+                <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+              </svg>
+            </span>`
+          : "";
+
+        const avatarHtml = `
+          <div class="user-avatar-wrap">
+            ${avatarCircle}
+            ${pinStarHtml}
+          </div>
+        `;
+
         return `
-          <div class="user-compact-card">
+          <div class="user-compact-card" style="${u.is_pinned ? 'border-color: rgba(251, 191, 36, 0.35);' : ''}">
             <div class="user-compact-left">
               ${avatarHtml}
               <div class="user-compact-info">
@@ -1328,6 +1568,18 @@
       // Close dropdown menu if open
       const menu = document.getElementById("admin-user-menu");
       if (menu) menu.classList.add("hidden");
+
+      // Update pin menu item status
+      const pinBtn = document.getElementById("menu-item-pin");
+      if (pinBtn) {
+        if (user.is_pinned) {
+          pinBtn.innerHTML = `<span>★</span> Unpin user`;
+          pinBtn.style.color = "#fde68a";
+        } else {
+          pinBtn.innerHTML = `<span>⭐</span> Pin user`;
+          pinBtn.style.color = "#fbbf24";
+        }
+      }
 
       // Update block menu item status
       const blockBtn = document.getElementById("menu-item-block");
@@ -1426,8 +1678,8 @@
                 ${statusBadge}
               </div>
               <div style="font-size:0.75rem; color:var(--text-muted); display:flex; justify-content:space-between; align-items:center;">
-                <span>Sana: ${o.created_at || "Noma'lum"} | Qo'shiq: ${o.special_music_name || "Mavjud emas"}</span>
-                ${o.status === 'completed' && o.is_video_mode ? `<a href="/api/orders/${o.id}/download-video" download style="color:#f472b6; text-decoration:none; font-size:0.72rem; font-weight:600;">🎬 Video yuklash</a>` : ''}
+                <span>Sana: ${o.created_at || "Noma'lum"} | Qo'shiq: ${escapeHtml(o.special_music_name || "Mavjud emas")}</span>
+                ${o.status === 'completed' && o.is_video_mode && o.has_video ? `<a href="/api/orders/${o.id}/download-video" download style="color:#f472b6; text-decoration:none; font-size:0.72rem; font-weight:600;">🎬 Video yuklash</a>` : ''}
               </div>
             </div>
           `;
@@ -1613,7 +1865,7 @@
 
           ${txs.length > 0 ? `
             <div style="font-size:0.8rem; font-weight:600; margin-bottom:8px; color:var(--text-muted);">Tangalar xaridi tarixi:</div>
-            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px;">
+            <div style="display:flex; flex-direction:column; gap:8px;">
               ${txs.map(t => `
                 <div style="padding:10px 12px; background:rgba(0,0,0,0.3); border-radius:8px; border:1px solid rgba(255,255,255,0.06); font-size:0.8rem; display:flex; justify-content:space-between; align-items:center; gap:10px;">
                   <div style="min-width:0; flex:1;">
@@ -1628,26 +1880,7 @@
                 </div>
               `).join("")}
             </div>
-          ` : ''}
-
-          <div style="font-size:0.8rem; font-weight:600; margin-bottom:8px; color:var(--text-muted);">Buyurtmalar ro'yxati:</div>
-          ${orders.length === 0 ? '<div style="font-size:0.8rem; color:var(--text-muted); padding:10px 0;">Hech qanday buyurtma mavjud emas.</div>' : `
-            <div style="display:flex; flex-direction:column; gap:8px;">
-              ${orders.slice(0, 15).map((o, idx) => `
-                <div style="padding:10px 12px; background:rgba(0,0,0,0.3); border-radius:8px; border:1px solid rgba(255,255,255,0.06); font-size:0.8rem; display:flex; justify-content:space-between; align-items:center; gap:10px;">
-                  <div style="min-width:0; flex:1;">
-                    <div style="font-weight:600; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="#${o.id.substring(0, 8)} - ${escapeHtml(o.name)}">
-                      #${o.id.substring(0, 8)} - ${escapeHtml(o.name)}
-                    </div>
-                    <div style="font-size:0.72rem; color:var(--text-muted); margin-top:2px;">${o.created_at || ''}</div>
-                  </div>
-                  <div style="flex-shrink:0; white-space:nowrap;">
-                    ${idx < (data.total_allowed_trials || 3) ? '<span style="color:var(--accent-emerald); font-weight:600; font-size:0.75rem; white-space:nowrap;">Bepul (Trial)</span>' : '<span style="color:var(--accent-gold); font-weight:600; font-size:0.75rem; white-space:nowrap;">5,000 so\'m</span>'}
-                  </div>
-                </div>
-              `).join("")}
-            </div>
-          `}
+          ` : '<div style="font-size:0.8rem; color:var(--text-muted); text-align:center; padding:6px 0;">Hozircha tangalar xaridi tarixi mavjud emas.</div>'}
         `;
       } catch (err) {
         content.innerHTML = `<div style="color:var(--danger-color); padding:10px;">Yuklab bo'lmadi: ${err.message}</div>`;
@@ -1656,6 +1889,43 @@
 
     function closeAdminUserPaymentsModal() {
       document.getElementById("modal-admin-user-payments")?.classList.add("hidden");
+    }
+
+    // 3.5. Pin / Unpin user (Items 6 & 7)
+    async function adminTogglePinUser() {
+      document.getElementById("admin-user-menu")?.classList.add("hidden");
+      if (!currentModalUser) return;
+
+      try {
+        const res = await fetch(`/api/admin/users/${currentModalUser.id}/toggle-pin`, {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${token}` }
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Amalni bajarib bo'lmadi");
+
+        currentModalUser.is_pinned = Boolean(data.is_pinned);
+        showAdminNotification(data.message, "success");
+
+        const pinBtn = document.getElementById("menu-item-pin");
+        if (pinBtn) {
+          if (currentModalUser.is_pinned) {
+            pinBtn.innerHTML = `<span>★</span> Unpin user`;
+            pinBtn.style.color = "#fde68a";
+          } else {
+            pinBtn.innerHTML = `<span>⭐</span> Pin user`;
+            pinBtn.style.color = "#fbbf24";
+          }
+        }
+
+        const u = allUsersCache.find(x => x.id === currentModalUser.id);
+        if (u) u.is_pinned = currentModalUser.is_pinned;
+        if (allUsersCache.length > 0) {
+          renderUsersList(allUsersCache);
+        }
+      } catch (err) {
+        alert("Xatolik: " + err.message);
+      }
     }
 
     // 4. Block / Unblock user
@@ -1701,5 +1971,6 @@
 
     document.addEventListener("DOMContentLoaded", initAdmin);
   </script>
+  <script src="/static/js/seasons.js?v=20261201_v1"></script>
 </body>
 </html>

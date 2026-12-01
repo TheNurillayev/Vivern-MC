@@ -25,6 +25,9 @@ class OrderDetailResponse(BaseModel):
     output_audio_duration: float
     is_video_mode: bool = False
     output_video_duration: float = 0.0
+    has_video: bool = False
+    has_audio: bool = False
+    is_deleted_by_user: bool = False
     price_som: int
     is_free_trial: bool
     is_paid: bool

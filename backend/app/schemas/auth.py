@@ -15,6 +15,9 @@ class UserInfo(BaseModel):
     coins: Optional[int] = 0
     save_trials: Optional[bool] = False
     is_blocked: Optional[bool] = False
+    is_pinned: Optional[bool] = False
+    seasonal_effects_enabled: Optional[bool] = True
+    completed_orders_count: Optional[int] = 0
     is_admin: bool
     avatar_url: Optional[str] = None
 

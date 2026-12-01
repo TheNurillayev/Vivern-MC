@@ -99,9 +99,28 @@ async def init_db():
         # Unstick any pending orders that were waiting in payment_required
         try:
             await conn.execute(text("UPDATE orders SET status = 'queued' WHERE status = 'payment_required'"))
+            await conn.execute(text("UPDATE orders SET is_deleted_by_user = 0 WHERE is_deleted_by_user IS NULL"))
+            await conn.execute(text("UPDATE users SET is_pinned = 0 WHERE is_pinned IS NULL"))
+            await conn.execute(text("UPDATE users SET seasonal_effects_enabled = 1 WHERE seasonal_effects_enabled IS NULL"))
         except Exception:
             pass
     await seed_default_library_assets()
+    await seed_default_app_settings()
+
+
+async def seed_default_app_settings():
+    from backend.app.models.app_setting import AppSetting
+    from sqlalchemy import select
+    defaults = {
+        "seasonal_enabled": "true",
+        "seasonal_mode": "auto",
+    }
+    async with AsyncSessionLocal() as session:
+        for k, v in defaults.items():
+            res = await session.execute(select(AppSetting).where(AppSetting.key == k))
+            if not res.scalar_one_or_none():
+                session.add(AppSetting(key=k, value=v))
+        await session.commit()
 
 async def seed_default_library_assets():
     import shutil

@@ -49,6 +49,7 @@ class Order(Base):
     # Delivery status
     delivered_to_telegram: Mapped[bool] = mapped_column(Boolean, default=False)
     telegram_message_id: Mapped[int] = mapped_column(BigInteger, nullable=True)
+    is_deleted_by_user: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
     # Operational metrics and logs
     error_message: Mapped[str] = mapped_column(Text, default="")

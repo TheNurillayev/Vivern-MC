@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Vivern MC - Audio Production</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=20261128_v2">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261201_v1">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -541,7 +541,7 @@
       
       <div class="toggle-switch-wrapper" style="margin-bottom: 14px;">
         <div>
-          <div style="font-weight: 600; font-size: 0.92rem; color: #fff;">🔔 Bildirishnomalar</div>
+          <div style="font-weight: 600; font-size: 0.92rem; color: var(--text-main);">🔔 Bildirishnomalar</div>
           <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
             Buyurtma holati haqida botdan xabar olish
           </div>
@@ -555,7 +555,7 @@
       <!-- Day mode / Night mode (Image 1) -->
       <div class="toggle-switch-wrapper" style="margin-bottom: 14px;">
         <div>
-          <div style="font-weight: 600; font-size: 0.92rem; color: #fff;" id="theme-mode-title">🌓 Day mode / Night mode</div>
+          <div style="font-weight: 600; font-size: 0.92rem; color: var(--text-main);" id="theme-mode-title">🌓 Day mode / Night mode</div>
           <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;" id="theme-mode-desc">
             Kunduzgi (yorug') yoki tungi rejim
           </div>
@@ -566,10 +566,24 @@
         </label>
       </div>
 
-      <div style="background: rgba(0,0,0,0.25); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 14px; font-size: 0.82rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 8px;">
+      <!-- Fasliy o'zgarishlar (Item 8) -->
+      <div class="toggle-switch-wrapper" style="margin-bottom: 14px;">
+        <div>
+          <div style="font-weight: 600; font-size: 0.92rem; color: var(--text-main);">🌦️ Fasliy o'zgarishlar</div>
+          <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">
+            Orqa fondagi fasliy effektlar (gullar, quyosh, yomg'ir, qor)
+          </div>
+        </div>
+        <label class="toggle-switch">
+          <input type="checkbox" id="setting-toggle-seasonal" onchange="toggleSeasonalSetting(event)" checked>
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div style="background: rgba(0,0,0,0.12); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 14px; font-size: 0.82rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 8px;">
         <div style="display: flex; justify-content: space-between;">
           <span>🌐 Ilova tili:</span>
-          <b style="color: #fff;">O'zbekcha (Lotin)</b>
+          <b style="color: var(--text-main);">O'zbekcha (Lotin)</b>
         </div>
         <div style="display: flex; justify-content: space-between;">
           <span>📱 Ilova versiyasi:</span>
@@ -927,6 +941,7 @@
     </a>
   </nav>
 
-  <script src="/static/js/app.js?v=20261128_v2"></script>
+  <script src="/static/js/seasons.js?v=20261201_v1"></script>
+  <script src="/static/js/app.js?v=20261201_v1"></script>
 </body>
 </html>

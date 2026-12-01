@@ -238,6 +238,10 @@ async def list_all_orders(
             "id": o.id,
             "user_id": o.user_id,
             "status": o.status,
+            "audio_title": o.audio_title or "",
+            "is_video_mode": bool(o.is_video_mode),
+            "has_video": bool(o.output_video_path and os.path.exists(o.output_video_path)),
+            "is_deleted_by_user": bool(getattr(o, "is_deleted_by_user", False)),
             "original_recording_name": o.original_recording_name,
             "special_music_name": o.special_music_name,
             "duration": o.output_audio_duration,
@@ -279,7 +283,7 @@ async def list_admin_users(
         )
         .outerjoin(Order, Order.user_id == User.id)
         .group_by(User.id)
-        .order_by(User.created_at.desc())
+        .order_by(User.is_pinned.desc(), User.created_at.desc())
     )
     result = await db.execute(stmt)
     rows = result.all()
@@ -310,6 +314,7 @@ async def list_admin_users(
             "coins": user.coins or 0,
             "save_trials": bool(user.save_trials),
             "is_blocked": bool(user.is_blocked),
+            "is_pinned": bool(getattr(user, "is_pinned", False)),
             "is_admin": bool(user.is_admin or (user.id in settings.admin_ids)),
             "avatar_url": f"/api/auth/profile/avatar/{user.id}" if user.avatar_path else None,
             "created_at": user.created_at.strftime("%Y-%m-%d %H:%M") if user.created_at else None,
@@ -405,7 +410,26 @@ async def toggle_block_user(
 
     user.is_blocked = not bool(user.is_blocked)
     await db.commit()
-    return {"success": True, "user_id": user_id, "is_blocked": user.is_blocked}
+    msg = "Foydalanuvchi bloklandi" if user.is_blocked else "Foydalanuvchi blokdan chiqarildi"
+    return {"success": True, "user_id": user_id, "is_blocked": user.is_blocked, "message": msg}
+
+
+@router.post("/users/{user_id}/toggle-pin")
+async def toggle_pin_user(
+    user_id: int,
+    admin: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Admin pins or unpins a user so they appear at the top of Users List with a star badge."""
+    res = await db.execute(select(User).where(User.id == user_id))
+    user = res.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="Foydalanuvchi topilmadi")
+
+    user.is_pinned = not bool(getattr(user, "is_pinned", False))
+    await db.commit()
+    msg = "Foydalanuvchi ro'yxat boshiga qadaldi (Pinned)" if user.is_pinned else "Foydalanuvchi pin dan chiqarildi"
+    return {"success": True, "user_id": user_id, "is_pinned": user.is_pinned, "message": msg}
 
 class AddCoinsRequest(BaseModel):
     coins: int = 10
@@ -568,4 +592,52 @@ async def trigger_disk_cleanup(admin: User = Depends(get_admin_user)):
     from backend.app.core.disk_cleaner import run_disk_cleanup
     result = run_disk_cleanup(force=True)
     return {"message": "Disk tozalash muvaffaqiyatli yakunlandi", "details": result}
+
+
+@router.get("/seasonal-settings")
+async def get_admin_seasonal_settings(
+    admin: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db)
+):
+    from backend.app.api.auth import get_seasonal_config
+    return await get_seasonal_config(db)
+
+
+class UpdateSeasonalSettingsRequest(BaseModel):
+    seasonal_enabled: Optional[bool] = None
+    seasonal_mode: Optional[str] = None
+
+
+@router.patch("/seasonal-settings")
+async def update_admin_seasonal_settings(
+    req: UpdateSeasonalSettingsRequest,
+    admin: User = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db)
+):
+    from backend.app.models.app_setting import AppSetting
+    from backend.app.api.auth import get_seasonal_config
+
+    if req.seasonal_enabled is not None:
+        res_en = await db.execute(select(AppSetting).where(AppSetting.key == "seasonal_enabled"))
+        row_en = res_en.scalar_one_or_none()
+        val_en = "true" if req.seasonal_enabled else "false"
+        if row_en:
+            row_en.value = val_en
+        else:
+            db.add(AppSetting(key="seasonal_enabled", value=val_en))
+
+    if req.seasonal_mode is not None:
+        mode = req.seasonal_mode.lower().strip()
+        if mode not in ("auto", "spring", "summer", "autumn", "winter"):
+            raise HTTPException(status_code=400, detail="Noto'g'ri fasl rejimi")
+        res_m = await db.execute(select(AppSetting).where(AppSetting.key == "seasonal_mode"))
+        row_m = res_m.scalar_one_or_none()
+        if row_m:
+            row_m.value = mode
+        else:
+            db.add(AppSetting(key="seasonal_mode", value=mode))
+
+    await db.commit()
+    cfg = await get_seasonal_config(db)
+    return {"success": True, **cfg}
 

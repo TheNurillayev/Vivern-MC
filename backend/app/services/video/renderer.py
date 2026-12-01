@@ -41,39 +41,39 @@ class VideoRenderer:
     """
 
     # 12 Studio transitions from CapCut/VN specifications (Images 4 & 5).
-    # All effects preserve 100% picture clarity and sharpness — zero pixelation or muddy static blurs.
+    # All effects preserve 100% picture clarity and enforce SAR 1:1 + yuv420p (tv range) for universal mobile playback.
     EFFECTS = [
         # 0: Light Flash (Warm brightness pulse at cut, returning to crystal clarity in 0.35s)
-        "fade=t=in:st=0:d=0.35,eq=brightness='0.22*max(0,1-t*3.5)':contrast=1.08,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "fade=t=in:st=0:d=0.35,eq=brightness='0.22*max(0,1-t*3.5)':contrast=1.08,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 1: Circle / Iris Reveal (Smooth radial vignette opening up to full screen in 0.4s)
-        "vignette='(PI/2.5)*min(1,t*2.8)',fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "vignette='(PI/2.5)*min(1,t*2.8)',fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 2: Slide Push (Smooth dynamic vertical push-in pan into frame)
-        "crop=w=iw:h=ih-60:x=0:y='max(0,60*(1-t*2.5))',scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "crop=w=iw:h=ih-60:x=0:y='max(0,60*(1-t*2.5))',scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 3: Rotate 1 / Cinematic Tilt (Subtle 2-degree dynamic tilt leveling out in 0.4s)
-        "rotate='max(0,0.04*(1-t*2.8))':ow=720:oh=1280:fillcolor=black,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "rotate='max(0,0.04*(1-t*2.8))':ow=720:oh=1280:fillcolor=black,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 4: Black Dip (Cinematic fade-in through deep black)
-        "fade=t=in:st=0:d=0.4:color=black,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "fade=t=in:st=0:d=0.4:color=black,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 5: White Flash (High-energy studio white flash transition)
-        "fade=t=in:st=0:d=0.35:color=white,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "fade=t=in:st=0:d=0.35:color=white,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 6: Zoom 1 (Ken Burns slow zoom in, 100% sharp throughout)
-        "scale=720*1.10:1280*1.10:flags=lanczos,crop=720:1280:x='(iw-ow)/2+t*3':y='(ih-oh)/2+t*4',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "scale=720*1.10:1280*1.10:flags=lanczos:out_range=tv,crop=720:1280:x='(iw-ow)/2+t*3':y='(ih-oh)/2+t*4',setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 7: Zoom 2 (Ken Burns slow zoom out, 100% sharp throughout)
-        "scale=720*1.10:1280*1.10:flags=lanczos,crop=720:1280:x='(iw-ow)/2-t*3':y='(ih-oh)/2-t*4',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "scale=720*1.10:1280*1.10:flags=lanczos:out_range=tv,crop=720:1280:x='(iw-ow)/2-t*3':y='(ih-oh)/2-t*4',setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 8: Dissolve 1 (Smooth, elegant cross-dissolve)
-        "fade=t=in:st=0:d=0.45,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "fade=t=in:st=0:d=0.45,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 9: Dissolve 2 / Golden Glow (Warm vibrant saturation pulse at transition cut)
-        "eq=saturation='1.0+0.35*max(0,1-t*3)':contrast=1.06,fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "eq=saturation='1.0+0.35*max(0,1-t*3)':contrast=1.06,fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 10: Push Right (Smooth horizontal slide-in transition)
-        "crop=w=iw-60:h=ih:x='max(0,60*(1-t*2.5))':y=0,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "crop=w=iw-60:h=ih:x='max(0,60*(1-t*2.5))':y=0,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
         # 11: Sunbeam Flare (Warm lens flare pulse)
-        "eq=brightness='0.16*max(0,1-t*3.2)':saturation=1.12,fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p"
+        "eq=brightness='0.16*max(0,1-t*3.2)':saturation=1.12,fade=t=in:st=0:d=0.35,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p"
     ]
 
     # Clean, crystal-clear motion filters for the remaining 2/3 of photos (zero degradation)
     CLEAN_EFFECTS = [
-        "scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2+t*2':y='(ih-oh)/2+t*2.5',fade=t=in:st=0:d=0.35,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
-        "scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2-t*2':y='(ih-oh)/2-t*2.5',fade=t=in:st=0:d=0.35,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
-        "fade=t=in:st=0:d=0.4,scale=720:1280:flags=lanczos,unsharp=3:3:0.5:3:3:0.0,format=yuv420p"
+        "scale=720*1.06:1280*1.06:flags=lanczos:out_range=tv,crop=720:1280:x='(iw-ow)/2+t*2':y='(ih-oh)/2+t*2.5',setsar=1,fade=t=in:st=0:d=0.35,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "scale=720*1.06:1280*1.06:flags=lanczos:out_range=tv,crop=720:1280:x='(iw-ow)/2-t*2':y='(ih-oh)/2-t*2.5',setsar=1,fade=t=in:st=0:d=0.35,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+        "fade=t=in:st=0:d=0.4,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p"
     ]
 
     def create_photo_composite(
@@ -152,6 +152,24 @@ class VideoRenderer:
         promo_target_dur = 7.0  # Reklama videosi (0s to 7s)
         intro_photo_dur = 8.0   # Single photo until phone pickup (7s to 15s)
 
+        # Identical x264 Main Profile parameters across every segment so -c copy concat produces
+        # a single seamless H.264 bitstream playable on all Android/iOS/WebView hardware decoders.
+        common_enc_flags = [
+            "-c:v", "libx264",
+            "-profile:v", "main",
+            "-level", "3.1",
+            "-preset", "veryfast",
+            "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-g", str(fps),
+            "-keyint_min", str(fps),
+            "-sc_threshold", "0",
+            "-bf", "0",
+            "-refs", "1",
+            "-r", str(fps),
+            "-video_track_timescale", "90000"
+        ]
+
         with tempfile.TemporaryDirectory() as td:
             # Step 1: Pre-render composites for each unique photo in parallel
             composite_paths = [os.path.join(td, f"comp_{i:03d}.jpg") for i in range(len(photo_paths))]
@@ -171,7 +189,7 @@ class VideoRenderer:
                         "split[hv_bg][hv_fg];"
                         "[hv_bg]scale=720:1280:force_original_aspect_ratio=increase:flags=lanczos,crop=720:1280,boxblur=15:5,colorchannelmixer=aa=1:rr=0.4:gg=0.4:bb=0.4[hv_blur];"
                         "[hv_fg]scale=720:1280:force_original_aspect_ratio=decrease:flags=lanczos[hv_scaled];"
-                        "[hv_blur][hv_scaled]overlay=(W-w)/2:(H-h)/2,scale=720:1280:flags=lanczos,unsharp=3:3:0.4:3:3:0.0,format=yuv420p"
+                        "[hv_blur][hv_scaled]overlay=(W-w)/2:(H-h)/2,scale=720:1280:flags=lanczos:out_range=tv,setsar=1,unsharp=3:3:0.4:3:3:0.0,format=yuv420p"
                     )
                     cmd_promo = [
                         ffmpeg_bin, "-y",
@@ -180,11 +198,7 @@ class VideoRenderer:
                         "-i", host_video_path,
                         "-an",
                         "-filter_complex", host_vf,
-                        "-c:v", "libx264",
-                        "-preset", "veryfast",
-                        "-crf", "20",
-                        "-pix_fmt", "yuv420p",
-                        "-r", str(fps),
+                        *common_enc_flags,
                         promo_clip
                     ]
                     proc_p = subprocess.run(cmd_promo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -198,12 +212,8 @@ class VideoRenderer:
                     "-loop", "1",
                     "-t", str(promo_target_dur),
                     "-i", composite_paths[0],
-                    "-vf", "scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2+t*2':y='(ih-oh)/2+t*2.5',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
-                    "-c:v", "libx264",
-                    "-preset", "veryfast",
-                    "-crf", "19",
-                    "-pix_fmt", "yuv420p",
-                    "-r", str(fps),
+                    "-vf", "scale=720*1.06:1280*1.06:flags=lanczos:out_range=tv,crop=720:1280:x='(iw-ow)/2+t*2':y='(ih-oh)/2+t*2.5',setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+                    *common_enc_flags,
                     promo_clip
                 ]
                 subprocess.run(cmd_p_fb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -215,12 +225,8 @@ class VideoRenderer:
                 "-loop", "1",
                 "-t", str(intro_photo_dur),
                 "-i", composite_paths[0],
-                "-vf", "fade=t=in:st=0:d=0.5,scale=720*1.06:1280*1.06:flags=lanczos,crop=720:1280:x='(iw-ow)/2-t*2':y='(ih-oh)/2-t*2',unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "19",
-                "-pix_fmt", "yuv420p",
-                "-r", str(fps),
+                "-vf", "fade=t=in:st=0:d=0.5,scale=720*1.06:1280*1.06:flags=lanczos:out_range=tv,crop=720:1280:x='(iw-ow)/2-t*2':y='(ih-oh)/2-t*2',setsar=1,unsharp=3:3:0.5:3:3:0.0,format=yuv420p",
+                *common_enc_flags,
                 intro_photo_clip
             ]
             subprocess.run(cmd_intro_p, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -243,12 +249,7 @@ class VideoRenderer:
                     "-t", str(clip_dur),
                     "-i", comp_img,
                     "-vf", effect_vf,
-                    "-c:v", "libx264",
-                    "-preset", "veryfast",
-                    "-tune", "stillimage",
-                    "-crf", "19",
-                    "-pix_fmt", "yuv420p",
-                    "-r", str(fps),
+                    *common_enc_flags,
                     out_path
                 ]
                 subprocess.run(cmd_u, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -295,10 +296,7 @@ class VideoRenderer:
                     "-f", "concat",
                     "-safe", "0",
                     "-i", concat_list_file,
-                    "-c:v", "libx264",
-                    "-preset", "ultrafast",
-                    "-pix_fmt", "yuv420p",
-                    "-r", str(fps),
+                    *common_enc_flags,
                     full_video_track
                 ]
                 subprocess.run(cmd_concat_fallback, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)

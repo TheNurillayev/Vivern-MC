@@ -18,6 +18,8 @@ class User(Base):
     total_paid_som: Mapped[int] = mapped_column(Integer, default=0) # Total amount paid in UZS
     save_trials: Mapped[bool] = mapped_column(Boolean, default=False) # True = save trials for later (deactivated)
     is_blocked: Mapped[bool] = mapped_column(Boolean, default=False) # Admin ban status
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False) # Pinned to top in Admin Users List
+    seasonal_effects_enabled: Mapped[bool] = mapped_column(Boolean, default=True) # Per-user seasonal canvas toggle
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     avatar_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True, default=None)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=datetime.datetime.utcnow)

@@ -4,10 +4,11 @@ import hmac
 import hashlib
 import os
 import time
+import datetime
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 from typing import Optional
 from pydantic import BaseModel
 from backend.app.core.database import get_db
@@ -16,6 +17,8 @@ from backend.app.core.security import verify_telegram_init_data, is_admin_user
 from backend.app.schemas.auth import TelegramInitDataRequest, AuthResponse, UserInfo
 from backend.app.models.user import User
 from backend.app.models.gift import Gift
+from backend.app.models.order import Order
+from backend.app.models.app_setting import AppSetting
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -84,6 +87,78 @@ async def get_admin_user(current_user: User = Depends(get_current_user)) -> User
         raise HTTPException(status_code=403, detail="Forbidden: Admin access required")
     return current_user
 
+async def _build_user_info(user: User, db: AsyncSession) -> UserInfo:
+    avatar_url = None
+    if user.avatar_path and os.path.exists(user.avatar_path):
+        avatar_url = f"/api/auth/profile/avatar/{user.id}"
+
+    cnt_res = await db.execute(
+        select(func.count(Order.id)).where(
+            Order.user_id == user.id,
+            Order.status == "completed"
+        )
+    )
+    completed_cnt = cnt_res.scalar() or 0
+
+    return UserInfo(
+        id=user.id,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        username=user.username,
+        language_code=user.language_code,
+        trial_count=user.trial_count,
+        extra_trials=user.extra_trials or 0,
+        coins=user.coins or 0,
+        save_trials=bool(user.save_trials),
+        is_blocked=bool(user.is_blocked),
+        is_pinned=bool(getattr(user, "is_pinned", False)),
+        seasonal_effects_enabled=True if getattr(user, "seasonal_effects_enabled", None) is None else bool(user.seasonal_effects_enabled),
+        completed_orders_count=completed_cnt,
+        is_admin=user.is_admin,
+        avatar_url=avatar_url
+    )
+
+
+def resolve_season_for_month(month: int) -> str:
+    if month in (3, 4, 5):
+        return "spring"
+    if month in (6, 7, 8):
+        return "summer"
+    if month in (9, 10, 11):
+        return "autumn"
+    return "winter"
+
+
+async def get_seasonal_config(db: AsyncSession) -> dict:
+    res = await db.execute(
+        select(AppSetting).where(AppSetting.key.in_(["seasonal_enabled", "seasonal_mode"]))
+    )
+    rows = {r.key: r.value for r in res.scalars().all()}
+    seasonal_enabled = rows.get("seasonal_enabled", "true").lower() != "false"
+    seasonal_mode = rows.get("seasonal_mode", "auto").lower()
+    if seasonal_mode not in ("auto", "spring", "summer", "autumn", "winter"):
+        seasonal_mode = "auto"
+
+    tashkent_now = datetime.datetime.utcnow() + datetime.timedelta(hours=5)
+    tashkent_month = tashkent_now.month
+    effective_season = "off"
+    if seasonal_enabled:
+        effective_season = resolve_season_for_month(tashkent_month) if seasonal_mode == "auto" else seasonal_mode
+
+    return {
+        "seasonal_enabled": seasonal_enabled,
+        "seasonal_mode": seasonal_mode,
+        "effective_season": effective_season,
+        "server_month": tashkent_month,
+    }
+
+
+@router.get("/app-config")
+async def get_public_app_config(db: AsyncSession = Depends(get_db)):
+    """Public seasonal background configuration."""
+    return await get_seasonal_config(db)
+
+
 @router.post("/telegram", response_model=AuthResponse)
 async def authenticate_telegram(req: TelegramInitDataRequest, db: AsyncSession = Depends(get_db)):
     parsed_user = verify_telegram_init_data(req.init_data)
@@ -135,27 +210,11 @@ async def authenticate_telegram(req: TelegramInitDataRequest, db: AsyncSession =
     await db.refresh(user)
 
     token = create_session_token(user.id, user.is_admin)
-
-    avatar_url = None
-    if user.avatar_path and os.path.exists(user.avatar_path):
-        avatar_url = f"/api/auth/profile/avatar/{user.id}"
+    user_info = await _build_user_info(user, db)
 
     return AuthResponse(
         success=True,
-        user=UserInfo(
-            id=user.id,
-            first_name=user.first_name,
-            last_name=user.last_name,
-            username=user.username,
-            language_code=user.language_code,
-            trial_count=user.trial_count,
-            extra_trials=user.extra_trials or 0,
-            coins=user.coins or 0,
-            save_trials=bool(user.save_trials),
-            is_blocked=bool(user.is_blocked),
-            is_admin=user.is_admin,
-            avatar_url=avatar_url
-        ),
+        user=user_info,
         token=token
     )
 
@@ -278,6 +337,29 @@ async def toggle_save_trials(
         "save_trials": current_user.save_trials
     }
 
+
+class ToggleSeasonalRequest(BaseModel):
+    enabled: Optional[bool] = None
+
+
+@router.patch("/profile/toggle-seasonal")
+async def toggle_user_seasonal_effects(
+    req: Optional[ToggleSeasonalRequest] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    if req and req.enabled is not None:
+        current_user.seasonal_effects_enabled = bool(req.enabled)
+    else:
+        current_user.seasonal_effects_enabled = not bool(current_user.seasonal_effects_enabled)
+    await db.commit()
+    await db.refresh(current_user)
+    return {
+        "success": True,
+        "seasonal_effects_enabled": bool(current_user.seasonal_effects_enabled)
+    }
+
+
 @router.get("/profile/gifts")
 async def get_my_gifts(
     current_user: User = Depends(get_current_user),
@@ -300,25 +382,10 @@ async def get_my_gifts(
 
 @router.get("/me", response_model=UserInfo)
 async def get_my_info(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
 ):
-    avatar_url = None
-    if current_user.avatar_path and os.path.exists(current_user.avatar_path):
-        avatar_url = f"/api/auth/profile/avatar/{current_user.id}"
-    return UserInfo(
-        id=current_user.id,
-        first_name=current_user.first_name,
-        last_name=current_user.last_name,
-        username=current_user.username,
-        language_code=current_user.language_code,
-        trial_count=current_user.trial_count,
-        extra_trials=current_user.extra_trials or 0,
-        coins=current_user.coins or 0,
-        save_trials=bool(current_user.save_trials),
-        is_blocked=bool(current_user.is_blocked),
-        is_admin=current_user.is_admin,
-        avatar_url=avatar_url
-    )
+    return await _build_user_info(current_user, db)
 
 class NotifyCoinPaymentRequest(BaseModel):
     package_name: str
