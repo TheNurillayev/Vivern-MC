@@ -114,7 +114,7 @@ class AudioProductionRenderer:
         cmd = [
             ffmpeg_bin,
             "-y",
-            "-threads", "0",
+            "-threads", "2",
             "-t", str(intro_dur + 1.0), "-i", number_call_path,
             "-t", str(speech_dur + 1.0), "-i", original_recording_path,
             "-stream_loop", "-1", "-t", str(dur1 + 2.0), "-i", starter_music_path,

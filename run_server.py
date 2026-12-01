@@ -25,7 +25,10 @@ async def run_fastapi():
         app=app,
         host=settings.SERVER_HOST,
         port=settings.SERVER_PORT,
-        log_level="info"
+        log_level="info",
+        timeout_keep_alive=65,
+        timeout_graceful_shutdown=30,
+        limit_concurrency=64,
     )
     server = uvicorn.Server(config)
     logger.info(f"Starting FastAPI server on {settings.SERVER_HOST}:{settings.SERVER_PORT}...")

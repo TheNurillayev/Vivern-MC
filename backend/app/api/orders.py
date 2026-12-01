@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import re
 import shutil
@@ -7,6 +9,8 @@ from urllib.parse import quote
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, status
 from fastapi.responses import FileResponse, StreamingResponse, Response
+from pydantic import BaseModel
+from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from backend.app.core.database import get_db
@@ -17,8 +21,322 @@ from backend.app.models.order import Order
 from backend.app.schemas.order import OrderCreateResponse, OrderDetailResponse
 from backend.app.services.audio.validator import validate_audio_file, AudioValidationError
 from backend.app.services.storage.local_storage import storage_service
+from backend.app.services.video.renderer import get_media_duration
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+CHUNK_SIZE_BYTES = 1572864  # 1.5 MB per chunk (mobile & proxy friendly)
+MAX_CHUNK_BYTES = 3 * 1024 * 1024
+MAX_AUDIO_BYTES = 50 * 1024 * 1024
+MAX_VIDEO_BYTES = 100 * 1024 * 1024
+MAX_PHOTO_BYTES = 25 * 1024 * 1024
+
+
+class OrderUploadInitRequest(BaseModel):
+    is_video_mode: bool = False
+    audio_title: Optional[str] = None
+    host_video_position: Optional[str] = "intro"
+    custom_wishes_start_seconds: Optional[float] = None
+    custom_call_ending_seconds: Optional[float] = None
+    custom_starter_track_id: Optional[str] = None
+    custom_wishes_track_id: Optional[str] = None
+    custom_ending_track_id: Optional[str] = None
+
+
+def _get_draft_dir(draft_id: str) -> str:
+    try:
+        normalized = str(uuid.UUID(draft_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Noto'g'ri yuklash sessiyasi ID")
+    return str(storage_service.uploads_dir / f"_draft_{normalized}")
+
+
+def _safe_basename(filename: str, fallback: str) -> str:
+    base = os.path.basename((filename or "").replace("\\", "/")).strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    return cleaned[:120] if cleaned else fallback
+
+
+def _copy_file_sync(src_file, dst_path: str) -> int:
+    try:
+        src_file.seek(0)
+    except Exception:
+        pass
+    written = 0
+    with open(dst_path, "wb") as out:
+        while True:
+            buf = src_file.read(256 * 1024)
+            if not buf:
+                break
+            out.write(buf)
+            written += len(buf)
+    return written
+
+
+def _verify_image_sync(path: str) -> bool:
+    try:
+        with Image.open(path) as im:
+            im.verify()
+        return True
+    except Exception:
+        return False
+
+
+def _assemble_chunks_sync(chunk_paths: List[str], out_path: str, max_bytes: int) -> int:
+    total_written = 0
+    with open(out_path, "wb") as out:
+        for cp in chunk_paths:
+            with open(cp, "rb") as src:
+                while True:
+                    buf = src.read(256 * 1024)
+                    if not buf:
+                        break
+                    total_written += len(buf)
+                    if total_written > max_bytes:
+                        raise ValueError(f"Fayl hajmi ruxsat etilgan chegaradan ({max_bytes // (1024 * 1024)}MB) oshib ketdi.")
+                    out.write(buf)
+    for cp in chunk_paths:
+        try:
+            os.remove(cp)
+        except Exception:
+            pass
+    return total_written
+
+
+def _check_user_eligibility(user: User, is_video_mode: bool):
+    total_allowed = settings.FREE_TRIAL_GENERATIONS + (user.extra_trials or 0)
+    is_free = (not user.save_trials) and (user.trial_count < total_allowed)
+    required_coins = 20 if is_video_mode else 10
+    unit_price = (settings.PRICE_PER_ORDER_SOM * 2) if is_video_mode else settings.PRICE_PER_ORDER_SOM
+    if not is_free:
+        user_coins = user.coins or 0
+        if user_coins < required_coins:
+            mode_label = "Video" if is_video_mode else "Audio"
+            raise HTTPException(
+                status_code=402,
+                detail=f"Balansingizda yetarli tanga mavjud emas. {mode_label} tabrik buyurtmasi uchun {required_coins} ta tanga kerak. Iltimos, hisobingizni to'ldiring."
+            )
+    return is_free, required_coins, (0 if is_free else unit_price)
+
+
+@router.post("/uploads/init")
+async def init_staged_order_upload(
+    req: OrderUploadInitRequest,
+    user: User = Depends(get_current_user)
+):
+    """Initializes a persistent, resumable staged upload session before large transfers."""
+    _check_user_eligibility(user, bool(req.is_video_mode))
+
+    draft_id = str(uuid.uuid4())
+    draft_dir = _get_draft_dir(draft_id)
+    os.makedirs(draft_dir, exist_ok=True)
+
+    meta_payload = req.model_dump()
+    meta_payload["user_id"] = user.id
+    with open(os.path.join(draft_dir, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta_payload, f, ensure_ascii=False)
+
+    return {"draft_id": draft_id, "chunk_size": CHUNK_SIZE_BYTES}
+
+
+@router.post("/uploads/{draft_id}/chunk")
+async def upload_staged_order_chunk(
+    draft_id: str,
+    field_name: str = Form(...),
+    file_index: int = Form(0),
+    chunk_index: int = Form(0),
+    total_chunks: int = Form(1),
+    filename: str = Form("upload.bin"),
+    chunk: UploadFile = File(...),
+    user: User = Depends(get_current_user)
+):
+    """Receives a single <=1.5MB chunk idempotently directly into persistent storage."""
+    allowed_fields = {"original_recording", "special_music", "video_photo", "host_video"}
+    if field_name not in allowed_fields:
+        raise HTTPException(status_code=400, detail="Noto'g'ri fayl maydoni")
+    if file_index < 0 or file_index >= 70:
+        raise HTTPException(status_code=400, detail="Fayl indeksi chegaradan tashqarida")
+    if chunk_index < 0 or total_chunks < 1 or chunk_index >= total_chunks or total_chunks > 200:
+        raise HTTPException(status_code=400, detail="Noto'g'ri bo'lak parametrlari")
+
+    draft_dir = _get_draft_dir(draft_id)
+    meta_path = os.path.join(draft_dir, "meta.json")
+    if not os.path.exists(meta_path):
+        raise HTTPException(status_code=404, detail="Yuklash sessiyasi topilmadi yoki muddati tugagan")
+
+    with open(meta_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    if meta.get("user_id") != user.id:
+        raise HTTPException(status_code=403, detail="Ruxsat berilmadi")
+
+    part_key = f"{field_name}_{file_index:03d}" if field_name == "video_photo" else field_name
+    chunk_dir = os.path.join(draft_dir, f"_parts_{part_key}")
+    os.makedirs(chunk_dir, exist_ok=True)
+    chunk_path = os.path.join(chunk_dir, f"c_{chunk_index:05d}")
+
+    chunk_bytes = await asyncio.to_thread(_copy_file_sync, chunk.file, chunk_path)
+    if chunk_bytes > MAX_CHUNK_BYTES:
+        try:
+            os.remove(chunk_path)
+        except Exception:
+            pass
+        raise HTTPException(status_code=413, detail="Bo'lak hajmi juda katta")
+
+    # Assemble once every chunk index 0..total_chunks-1 is present
+    expected_paths = [os.path.join(chunk_dir, f"c_{i:05d}") for i in range(total_chunks)]
+    if all(os.path.exists(p) for p in expected_paths):
+        safe_name = _safe_basename(filename, f"{part_key}.bin")
+        ext = os.path.splitext(safe_name)[1].lower()
+        if not ext:
+            ext = ".jpg" if field_name == "video_photo" else (".mp4" if field_name == "host_video" else ".mp3")
+        assembled_path = os.path.join(draft_dir, f"{part_key}{ext}")
+        max_allowed = MAX_VIDEO_BYTES if field_name == "host_video" else (MAX_PHOTO_BYTES if field_name == "video_photo" else MAX_AUDIO_BYTES)
+        try:
+            await asyncio.to_thread(_assemble_chunks_sync, expected_paths, assembled_path, max_allowed)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        finally:
+            shutil.rmtree(chunk_dir, ignore_errors=True)
+
+        manifest_path = os.path.join(draft_dir, f"manifest_{part_key}.json")
+        with open(manifest_path, "w", encoding="utf-8") as mf:
+            json.dump({"path": assembled_path, "filename": safe_name, "field_name": field_name, "file_index": file_index}, mf)
+        return {"ok": True, "assembled": True}
+
+    return {"ok": True, "assembled": False}
+
+
+@router.post("/uploads/{draft_id}/finalize", response_model=OrderCreateResponse)
+async def finalize_staged_order_upload(
+    draft_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Validates staged files off the event loop, creates the queued order, and cleans draft staging."""
+    draft_dir = _get_draft_dir(draft_id)
+    meta_path = os.path.join(draft_dir, "meta.json")
+    if not os.path.exists(meta_path):
+        raise HTTPException(status_code=404, detail="Yuklash sessiyasi topilmadi")
+
+    with open(meta_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    if meta.get("user_id") != user.id:
+        raise HTTPException(status_code=403, detail="Ruxsat berilmadi")
+
+    def _load_manifest(part_key: str):
+        mp = os.path.join(draft_dir, f"manifest_{part_key}.json")
+        if not os.path.exists(mp):
+            return None
+        with open(mp, "r", encoding="utf-8") as mf:
+            return json.load(mf)
+
+    orig_m = _load_manifest("original_recording")
+    spec_m = _load_manifest("special_music")
+    if not orig_m or not os.path.exists(orig_m["path"]):
+        raise HTTPException(status_code=400, detail="Telefon suhbati audiosi yuklanmadi")
+    if not spec_m or not os.path.exists(spec_m["path"]):
+        raise HTTPException(status_code=400, detail="Maxsus musiqa fayli yuklanmadi")
+
+    cleanup_draft_on_exit = True
+    try:
+        try:
+            await asyncio.to_thread(validate_audio_file, orig_m["path"])
+        except AudioValidationError as e:
+            raise HTTPException(status_code=400, detail=f"Telefon suhbati audiosi yaroqsiz: {str(e)}")
+
+        try:
+            await asyncio.to_thread(validate_audio_file, spec_m["path"])
+        except AudioValidationError as e:
+            raise HTTPException(status_code=400, detail=f"Maxsus musiqa audiosi yaroqsiz: {str(e)}")
+
+        is_video_mode = bool(meta.get("is_video_mode", False))
+        photo_manifests = []
+        host_m = None
+
+        if is_video_mode:
+            for idx in range(70):
+                pm = _load_manifest(f"video_photo_{idx:03d}")
+                if pm and os.path.exists(pm["path"]):
+                    if await asyncio.to_thread(_verify_image_sync, pm["path"]):
+                        photo_manifests.append(pm)
+
+            if len(photo_manifests) < 10:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Kamida 10 ta yaroqli rasm yuklanishi kerak (aniqlandi: {len(photo_manifests)} ta)."
+                )
+
+            host_m = _load_manifest("host_video")
+            if not host_m or not os.path.exists(host_m["path"]) or os.path.getsize(host_m["path"]) == 0:
+                raise HTTPException(status_code=400, detail="Boshlovchi reklama videosi yuklanmadi")
+
+            hv_dur = await asyncio.to_thread(get_media_duration, host_m["path"])
+            if hv_dur <= 0:
+                raise HTTPException(status_code=400, detail="Tanlangan reklama videosi yaroqsiz yoki buzilgan.")
+
+        await db.refresh(user)
+        is_free, required_coins, price = _check_user_eligibility(user, is_video_mode)
+        if not is_free:
+            user.coins = (user.coins or 0) - required_coins
+
+        order_id = str(uuid.uuid4())
+
+        def _move_to_uploads_sync() -> tuple:
+            orig_ext = os.path.splitext(orig_m["filename"])[1].lower() or ".mp3"
+            spec_ext = os.path.splitext(spec_m["filename"])[1].lower() or ".mp3"
+            saved_orig = str(storage_service.uploads_dir / f"{order_id}_recording{orig_ext}")
+            saved_spec = str(storage_service.uploads_dir / f"{order_id}_special_music{spec_ext}")
+            shutil.move(orig_m["path"], saved_orig)
+            shutil.move(spec_m["path"], saved_spec)
+
+            saved_photos = []
+            for p_idx, pm in enumerate(photo_manifests):
+                p_ext = os.path.splitext(pm["filename"])[1].lower() or ".jpg"
+                dst_p = str(storage_service.uploads_dir / f"{order_id}_photo_{p_idx:03d}{p_ext}")
+                shutil.move(pm["path"], dst_p)
+                saved_photos.append(dst_p)
+
+            saved_hv = ""
+            if host_m:
+                hv_ext = os.path.splitext(host_m["filename"])[1].lower() or ".mp4"
+                saved_hv = str(storage_service.uploads_dir / f"{order_id}_host_video{hv_ext}")
+                shutil.move(host_m["path"], saved_hv)
+            return saved_orig, saved_spec, saved_photos, saved_hv
+
+        saved_orig_path, saved_spec_path, saved_photo_paths, saved_host_video_path = await asyncio.to_thread(_move_to_uploads_sync)
+
+        order = Order(
+            id=order_id,
+            user_id=user.id,
+            status="queued",
+            audio_title=(meta.get("audio_title") or "").strip()[:200],
+            original_recording_path=saved_orig_path,
+            original_recording_name=orig_m["filename"] or "recording.mp3",
+            special_music_path=saved_spec_path,
+            special_music_name=spec_m["filename"] or "special.mp3",
+            custom_wishes_start_seconds=meta.get("custom_wishes_start_seconds"),
+            custom_call_ending_seconds=meta.get("custom_call_ending_seconds"),
+            custom_starter_track_id=meta.get("custom_starter_track_id"),
+            custom_wishes_track_id=meta.get("custom_wishes_track_id"),
+            custom_ending_track_id=meta.get("custom_ending_track_id"),
+            is_video_mode=is_video_mode,
+            video_photos_json=json.dumps(saved_photo_paths),
+            host_video_path=saved_host_video_path,
+            host_video_position=meta.get("host_video_position") or "intro",
+            price_som=price,
+            is_free_trial=is_free,
+            is_paid=is_free
+        )
+        db.add(order)
+        await db.commit()
+        await db.refresh(order)
+        return OrderCreateResponse.model_validate(order)
+    except HTTPException:
+        raise
+    finally:
+        if cleanup_draft_on_exit:
+            shutil.rmtree(draft_dir, ignore_errors=True)
+
 
 @router.post("/create", response_model=OrderCreateResponse)
 async def create_order(
@@ -43,176 +361,117 @@ async def create_order(
             detail="Ikkala fayl ham talab qilinadi: Telefon suhbati va Maxsus musiqa."
         )
 
-    # Temporary validation for original recording
-    orig_ext = os.path.splitext(original_recording.filename or "")[1] or ".mp3"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=orig_ext) as tmp_orig:
-        tmp_orig_path = tmp_orig.name
-        shutil.copyfileobj(original_recording.file, tmp_orig)
-
-    try:
-        orig_meta = validate_audio_file(tmp_orig_path)
-    except AudioValidationError as e:
-        if os.path.exists(tmp_orig_path):
-            os.remove(tmp_orig_path)
-        raise HTTPException(
-            status_code=400,
-            detail=f"Telefon suhbati audiosi yaroqsiz: {str(e)}"
-        )
-
-    # Temporary validation for special music
-    spec_ext = os.path.splitext(special_music.filename or "")[1] or ".mp3"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=spec_ext) as tmp_spec:
-        tmp_spec_path = tmp_spec.name
-        shutil.copyfileobj(special_music.file, tmp_spec)
-
-    try:
-        spec_meta = validate_audio_file(tmp_spec_path)
-    except AudioValidationError as e:
-        if os.path.exists(tmp_orig_path):
-            os.remove(tmp_orig_path)
-        if os.path.exists(tmp_spec_path):
-            os.remove(tmp_spec_path)
-        raise HTTPException(
-            status_code=400,
-            detail=f"Maxsus musiqa audiosi yaroqsiz: {str(e)}"
-        )
-
-    # Check free trial eligibility (including gifts/extra_trials and save_trials pause)
-    total_allowed = settings.FREE_TRIAL_GENERATIONS + (user.extra_trials or 0)
-    is_free = (not user.save_trials) and (user.trial_count < total_allowed)
-
-    required_coins = 20 if is_video_mode else 10
-    unit_price = (settings.PRICE_PER_ORDER_SOM * 2) if is_video_mode else settings.PRICE_PER_ORDER_SOM
-
-    if not is_free:
-        user_coins = user.coins or 0
-        if user_coins < required_coins:
-            if os.path.exists(tmp_orig_path):
-                os.remove(tmp_orig_path)
-            if os.path.exists(tmp_spec_path):
-                os.remove(tmp_spec_path)
-            mode_label = "Video" if is_video_mode else "Audio"
-            raise HTTPException(
-                status_code=402,
-                detail=f"Balansingizda yetarli tanga mavjud emas. {mode_label} tabrik buyurtmasi uchun {required_coins} ta tanga kerak. Iltimos, hisobingizni to'ldiring."
-            )
-        # Deduct coins from user balance
-        user.coins = user_coins - required_coins
-
-    price = 0 if is_free else unit_price
-    initial_status = "queued"
-
     order_id = str(uuid.uuid4())
+    staging_dir = str(storage_service.uploads_dir / f"_tmp_{order_id}")
+    os.makedirs(staging_dir, exist_ok=True)
 
-    # Save to persistent storage
-    saved_orig_path = storage_service.save_customer_upload(
-        source_path=tmp_orig_path,
-        order_id=order_id,
-        upload_type="recording",
-        original_filename=original_recording.filename or "recording.mp3"
-    )
-    saved_spec_path = storage_service.save_customer_upload(
-        source_path=tmp_spec_path,
-        order_id=order_id,
-        upload_type="special_music",
-        original_filename=special_music.filename or "special.mp3"
-    )
+    try:
+        orig_ext = os.path.splitext(original_recording.filename or "")[1] or ".mp3"
+        tmp_orig_path = os.path.join(staging_dir, f"orig{orig_ext}")
+        await asyncio.to_thread(_copy_file_sync, original_recording.file, tmp_orig_path)
 
-    # Cleanup temp
-    if os.path.exists(tmp_orig_path):
-        os.remove(tmp_orig_path)
-    if os.path.exists(tmp_spec_path):
-        os.remove(tmp_spec_path)
+        try:
+            await asyncio.to_thread(validate_audio_file, tmp_orig_path)
+        except AudioValidationError as e:
+            raise HTTPException(status_code=400, detail=f"Telefon suhbati audiosi yaroqsiz: {str(e)}")
 
-    # Handle Video Mode uploads (photos + host promo video)
-    import json
-    saved_photo_paths = []
-    saved_host_video_path = ""
+        spec_ext = os.path.splitext(special_music.filename or "")[1] or ".mp3"
+        tmp_spec_path = os.path.join(staging_dir, f"spec{spec_ext}")
+        await asyncio.to_thread(_copy_file_sync, special_music.file, tmp_spec_path)
 
-    if is_video_mode:
-        valid_photos = [p for p in (video_photos or []) if p.filename and len(p.filename.strip()) > 0]
-        if len(valid_photos) < 10:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Video tabrik uchun kamida 10 ta rasm yuklanishi kerak (hozir: {len(valid_photos)} ta)."
-            )
-        if len(valid_photos) > 70:
+        try:
+            await asyncio.to_thread(validate_audio_file, tmp_spec_path)
+        except AudioValidationError as e:
+            raise HTTPException(status_code=400, detail=f"Maxsus musiqa audiosi yaroqsiz: {str(e)}")
+
+        is_free, required_coins, price = _check_user_eligibility(user, bool(is_video_mode))
+
+        saved_photo_paths = []
+        saved_host_video_path = ""
+
+        if is_video_mode:
+            valid_photos = [p for p in (video_photos or []) if p.filename and len(p.filename.strip()) > 0]
+            if len(valid_photos) < 10:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Video tabrik uchun kamida 10 ta rasm yuklanishi kerak (hozir: {len(valid_photos)} ta)."
+                )
             valid_photos = valid_photos[:70]
 
-        from PIL import Image
-        for p_idx, p_file in enumerate(valid_photos):
-            p_ext = os.path.splitext(p_file.filename or "")[1] or ".jpg"
-            with tempfile.NamedTemporaryFile(delete=False, suffix=p_ext) as tmp_p:
-                tmp_p_path = tmp_p.name
-                shutil.copyfileobj(p_file.file, tmp_p)
+            for p_idx, p_file in enumerate(valid_photos):
+                p_ext = os.path.splitext(p_file.filename or "")[1].lower() or ".jpg"
+                tmp_p_path = os.path.join(staging_dir, f"p_{p_idx:03d}{p_ext}")
+                await asyncio.to_thread(_copy_file_sync, p_file.file, tmp_p_path)
+                if not await asyncio.to_thread(_verify_image_sync, tmp_p_path):
+                    continue
+                dst_p = str(storage_service.uploads_dir / f"{order_id}_photo_{len(saved_photo_paths):03d}{p_ext}")
+                await asyncio.to_thread(shutil.move, tmp_p_path, dst_p)
+                saved_photo_paths.append(dst_p)
 
+            if len(saved_photo_paths) < 10:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Kamida 10 ta yaroqli rasm bo'lishi kerak. Qayta tekshirib yuklang."
+                )
+
+            if host_video and host_video.filename and len(host_video.filename.strip()) > 0:
+                hv_ext = os.path.splitext(host_video.filename or "")[1].lower() or ".mp4"
+                saved_host_video_path = str(storage_service.uploads_dir / f"{order_id}_host_video{hv_ext}")
+                await asyncio.to_thread(_copy_file_sync, host_video.file, saved_host_video_path)
+
+        if not is_free:
+            user.coins = (user.coins or 0) - required_coins
+
+        saved_orig_path = str(storage_service.uploads_dir / f"{order_id}_recording{os.path.splitext(original_recording.filename or '')[1].lower() or '.mp3'}")
+        saved_spec_path = str(storage_service.uploads_dir / f"{order_id}_special_music{os.path.splitext(special_music.filename or '')[1].lower() or '.mp3'}")
+        await asyncio.to_thread(shutil.move, tmp_orig_path, saved_orig_path)
+        await asyncio.to_thread(shutil.move, tmp_spec_path, saved_spec_path)
+
+        order = Order(
+            id=order_id,
+            user_id=user.id,
+            status="queued",
+            audio_title=(audio_title.strip() if audio_title else "")[:200],
+            original_recording_path=saved_orig_path,
+            original_recording_name=original_recording.filename or "recording.mp3",
+            special_music_path=saved_spec_path,
+            special_music_name=special_music.filename or "special.mp3",
+            custom_wishes_start_seconds=custom_wishes_start_seconds,
+            custom_call_ending_seconds=custom_call_ending_seconds,
+            custom_starter_track_id=custom_starter_track_id,
+            custom_wishes_track_id=custom_wishes_track_id,
+            custom_ending_track_id=custom_ending_track_id,
+            is_video_mode=bool(is_video_mode),
+            video_photos_json=json.dumps(saved_photo_paths),
+            host_video_path=saved_host_video_path,
+            host_video_position=host_video_position or "intro",
+            price_som=price,
+            is_free_trial=is_free,
+            is_paid=is_free
+        )
+
+        db.add(order)
+        await db.commit()
+        await db.refresh(order)
+
+        return OrderCreateResponse.model_validate(order)
+    except Exception:
+        # Clean up any already-moved files on failure so disk doesn't leak
+        for fp in locals().get("saved_photo_paths", []):
             try:
-                with Image.open(tmp_p_path) as im:
-                    im.verify()
+                if fp and os.path.exists(fp):
+                    os.remove(fp)
             except Exception:
-                if os.path.exists(tmp_p_path):
-                    os.remove(tmp_p_path)
-                continue
-
-            saved_p_path = storage_service.save_customer_photo(
-                source_path=tmp_p_path,
-                order_id=order_id,
-                index=p_idx,
-                original_filename=p_file.filename or f"photo_{p_idx}.jpg"
-            )
-            saved_photo_paths.append(saved_p_path)
-            if os.path.exists(tmp_p_path):
-                os.remove(tmp_p_path)
-
-        if len(saved_photo_paths) < 10:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Kamida 10 ta yaroqli rasm bo'lishi kerak. Qayta tekshirib yuklang."
-            )
-
-        if host_video and host_video.filename and len(host_video.filename.strip()) > 0:
-            hv_ext = os.path.splitext(host_video.filename or "")[1] or ".mp4"
-            with tempfile.NamedTemporaryFile(delete=False, suffix=hv_ext) as tmp_hv:
-                tmp_hv_path = tmp_hv.name
-                shutil.copyfileobj(host_video.file, tmp_hv)
-
-            saved_host_video_path = storage_service.save_host_video(
-                source_path=tmp_hv_path,
-                order_id=order_id,
-                original_filename=host_video.filename or "host_video.mp4"
-            )
-            if os.path.exists(tmp_hv_path):
-                os.remove(tmp_hv_path)
-
-    # Create Order record in DB
-    order = Order(
-        id=order_id,
-        user_id=user.id,
-        status=initial_status,
-        audio_title=(audio_title.strip() if audio_title else "")[:200],
-        original_recording_path=saved_orig_path,
-        original_recording_name=original_recording.filename or "recording.mp3",
-        special_music_path=saved_spec_path,
-        special_music_name=special_music.filename or "special.mp3",
-        custom_wishes_start_seconds=custom_wishes_start_seconds,
-        custom_call_ending_seconds=custom_call_ending_seconds,
-        custom_starter_track_id=custom_starter_track_id,
-        custom_wishes_track_id=custom_wishes_track_id,
-        custom_ending_track_id=custom_ending_track_id,
-        is_video_mode=bool(is_video_mode),
-        video_photos_json=json.dumps(saved_photo_paths),
-        host_video_path=saved_host_video_path,
-        host_video_position=host_video_position or "intro",
-        price_som=price,
-        is_free_trial=is_free,
-        is_paid=is_free  # Trial orders are automatically considered paid
-    )
-
-    db.add(order)
-    await db.commit()
-    await db.refresh(order)
-
-    return OrderCreateResponse.model_validate(order)
+                pass
+        hv_p = locals().get("saved_host_video_path", "")
+        if hv_p and os.path.exists(hv_p):
+            try:
+                os.remove(hv_p)
+            except Exception:
+                pass
+        raise
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
 
 def _build_safe_filename(order: Order, ext: str, prefix: str = "Vivern_MC") -> str:
     if order.audio_title and order.audio_title.strip():

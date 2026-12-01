@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Vivern MC - Admin Panel</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=20261201_v2">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261202_v1">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     /* Two Primary Horizontal Admin Navigation Buttons */
@@ -582,7 +582,7 @@
     }
     @media (max-width: 440px) {
       header {
-        padding: 10px 12px;
+        padding: calc(10px + var(--app-tg-top, 0px)) 12px 10px;
         gap: 6px;
       }
       .brand-title {
@@ -2047,6 +2047,17 @@
       }
     }
 
+    function syncAdminTelegramSafeArea() {
+      const webapp = window.Telegram && window.Telegram.WebApp;
+      const safeTop = (webapp && webapp.safeAreaInset && Number(webapp.safeAreaInset.top)) || 0;
+      const contentTop = (webapp && webapp.contentSafeAreaInset && Number(webapp.contentSafeAreaInset.top)) || 0;
+      let totalTop = safeTop + contentTop;
+      if (webapp && webapp.isFullscreen && totalTop < 48) {
+        totalTop = 52;
+      }
+      document.documentElement.style.setProperty("--app-tg-top", totalTop > 0 ? `${totalTop}px` : "0px");
+    }
+
     function syncAdminOpenFullyUI() {
       const active = document.body.classList.contains("open-fully");
       const btn = document.getElementById("btn-open-fully");
@@ -2080,6 +2091,7 @@
           }
         }
       } catch (e) {}
+      setTimeout(syncAdminTelegramSafeArea, 100);
       if (window.VivernSeasons && typeof window.VivernSeasons.resize === "function") {
         setTimeout(() => window.VivernSeasons.resize(), 120);
       }
@@ -2088,19 +2100,29 @@
     (function() {
       const t = localStorage.getItem("vivern_theme");
       if (t === "light") document.body.classList.add("light-theme");
+      syncAdminTelegramSafeArea();
+      const webapp = window.Telegram && window.Telegram.WebApp;
+      if (webapp && typeof webapp.onEvent === "function") {
+        try {
+          webapp.onEvent("safeAreaChanged", syncAdminTelegramSafeArea);
+          webapp.onEvent("contentSafeAreaChanged", syncAdminTelegramSafeArea);
+          webapp.onEvent("fullscreenChanged", syncAdminTelegramSafeArea);
+          webapp.onEvent("viewportChanged", syncAdminTelegramSafeArea);
+        } catch (e) {}
+      }
       if (localStorage.getItem("vivern_open_fully") === "1") {
         document.body.classList.add("open-fully");
         syncAdminOpenFullyUI();
-        const webapp = window.Telegram && window.Telegram.WebApp;
         try { if (webapp && typeof webapp.expand === "function") webapp.expand(); } catch (e) {}
       }
     })();
 
     document.addEventListener("DOMContentLoaded", () => {
+      syncAdminTelegramSafeArea();
       syncAdminOpenFullyUI();
       initAdmin();
     });
   </script>
-  <script src="/static/js/seasons.js?v=20261201_v2"></script>
+  <script src="/static/js/seasons.js?v=20261202_v1"></script>
 </body>
 </html>

@@ -162,29 +162,27 @@ async def process_single_order(order_id: str):
 
             # Stage 4.5: Render Video if in Video Mode
             if order.is_video_mode:
-                try:
-                    raw_photos = json.loads(order.video_photos_json or "[]")
-                    photo_paths = [storage_service.resolve_asset_path(p) or p for p in raw_photos]
-                    photo_paths = [p for p in photo_paths if p and os.path.exists(p)]
-                    host_vid = storage_service.resolve_asset_path(order.host_video_path) if order.host_video_path else None
+                raw_photos = json.loads(order.video_photos_json or "[]")
+                photo_paths = [storage_service.resolve_asset_path(p) or p for p in raw_photos]
+                photo_paths = [p for p in photo_paths if p and os.path.exists(p)]
+                host_vid = storage_service.resolve_asset_path(order.host_video_path) if order.host_video_path else None
 
-                    if photo_paths:
-                        logger.info(f"Rendering Video Tabrik for order {order.id} ({len(photo_paths)} photos)...")
-                        async with RENDER_SEMAPHORE:
-                            video_res = await asyncio.to_thread(
-                                video_renderer.render_video,
-                                order_id=order.id,
-                                audio_path=order.output_audio_path,
-                                photo_paths=photo_paths,
-                                host_video_path=host_vid,
-                                host_video_position=order.host_video_position or "intro"
-                            )
-                        order.output_video_path = video_res["output_path"]
-                        order.output_video_duration = video_res["duration_seconds"]
-                        logger.info(f"Video Tabrik successfully rendered: {order.output_video_path} ({order.output_video_duration}s)")
-                except Exception as vid_err:
-                    logger.error(f"Video rendering error for order {order.id}: {vid_err}")
-                    # Do not fail whole order if audio is ready, but record error in logs
+                if not photo_paths:
+                    raise ValueError("Video yaratish uchun rasmlar topilmadi.")
+
+                logger.info(f"Rendering Video Tabrik for order {order.id} ({len(photo_paths)} photos)...")
+                async with RENDER_SEMAPHORE:
+                    video_res = await asyncio.to_thread(
+                        video_renderer.render_video,
+                        order_id=order.id,
+                        audio_path=order.output_audio_path,
+                        photo_paths=photo_paths,
+                        host_video_path=host_vid,
+                        host_video_position=order.host_video_position or "intro"
+                    )
+                order.output_video_path = video_res["output_path"]
+                order.output_video_duration = video_res["duration_seconds"]
+                logger.info(f"Video Tabrik successfully rendered: {order.output_video_path} ({order.output_video_duration}s)")
 
             # Cost & Resource Metrics Calculation (AT-15)
             trans_mins = round(transcription.duration_seconds / 60.0, 3)
@@ -311,6 +309,19 @@ async def process_single_order(order_id: str):
             logger.exception(f"Order {order_id} failed: {e}")
             order.status = "failed"
             order.error_message = str(e)
+
+            # Refund coins if this was a paid order that failed before completion
+            if not order.is_free_trial and (order.price_som or 0) > 0:
+                try:
+                    res_user_refund = await session.execute(select(User).where(User.id == order.user_id))
+                    u_ref = res_user_refund.scalar_one_or_none()
+                    if u_ref:
+                        refund_coins = 20 if order.is_video_mode else 10
+                        u_ref.coins = (u_ref.coins or 0) + refund_coins
+                        logger.info(f"Refunded {refund_coins} coins to user {order.user_id} after order {order_id} failure.")
+                except Exception as ref_err:
+                    logger.error(f"Coin refund failed for order {order_id}: {ref_err}")
+
             await session.commit()
 
             # Clean up intermediate uploaded photos and host video on failure

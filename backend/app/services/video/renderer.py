@@ -154,7 +154,9 @@ class VideoRenderer:
 
         # Identical x264 Main Profile parameters across every segment so -c copy concat produces
         # a single seamless H.264 bitstream playable on all Android/iOS/WebView hardware decoders.
+        # Cap threads=2 to keep x264 RAM footprint safe inside 512MB container limits.
         common_enc_flags = [
+            "-threads", "2",
             "-c:v", "libx264",
             "-profile:v", "main",
             "-level", "3.1",
@@ -201,7 +203,7 @@ class VideoRenderer:
                         *common_enc_flags,
                         promo_clip
                     ]
-                    proc_p = subprocess.run(cmd_promo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    proc_p = subprocess.run(cmd_promo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
                     if proc_p.returncode == 0 and os.path.exists(promo_clip) and os.path.getsize(promo_clip) > 0:
                         has_host = True
                         logger.info("Host promo video rendered: 7.0s, muted (-an)")
@@ -216,7 +218,7 @@ class VideoRenderer:
                     *common_enc_flags,
                     promo_clip
                 ]
-                subprocess.run(cmd_p_fb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                subprocess.run(cmd_p_fb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
 
             # Step 3: Render Segment 2 (7s to 15s) -> Single Photo until ringtone finishes (8s)
             intro_photo_clip = os.path.join(td, "intro_02_photo.mp4")
@@ -229,7 +231,7 @@ class VideoRenderer:
                 *common_enc_flags,
                 intro_photo_clip
             ]
-            subprocess.run(cmd_intro_p, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd_intro_p, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
 
             # Step 4: Encode each unique photo ONCE
             # Har 3 ta rasmdan bittasida effect qo'yiladi (every 3rd photo has a studio transition effect,
@@ -252,10 +254,10 @@ class VideoRenderer:
                     *common_enc_flags,
                     out_path
                 ]
-                subprocess.run(cmd_u, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                subprocess.run(cmd_u, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=90)
                 return out_path
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            with ThreadPoolExecutor(max_workers=1) as pool:
                 unique_clips = list(pool.map(encode_single_photo, range(num_unique)))
 
             # Step 5: Build Concat List repeating unique clips to cover remaining audio duration
@@ -288,7 +290,7 @@ class VideoRenderer:
                 "-c", "copy",
                 full_video_track
             ]
-            proc_concat = subprocess.run(cmd_concat, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc_concat = subprocess.run(cmd_concat, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
             if proc_concat.returncode != 0 or not os.path.exists(full_video_track) or os.path.getsize(full_video_track) == 0:
                 logger.warning("Fast concat copy fallback to re-encode concat.")
                 cmd_concat_fallback = [
@@ -299,11 +301,12 @@ class VideoRenderer:
                     *common_enc_flags,
                     full_video_track
                 ]
-                subprocess.run(cmd_concat_fallback, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                subprocess.run(cmd_concat_fallback, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=240)
 
             # Step 7: Final Mux: Master Audio + Full Video Track (cuts exactly at audio end)
             cmd_mux = [
                 ffmpeg_bin, "-y",
+                "-threads", "2",
                 "-i", full_video_track,
                 "-i", audio_path,
                 "-c:v", "copy",
@@ -315,7 +318,7 @@ class VideoRenderer:
                 "-movflags", "+faststart",
                 final_video_output
             ]
-            subprocess.run(cmd_mux, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd_mux, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=180)
 
         final_dur = get_media_duration(final_video_output)
         final_size = os.path.getsize(final_video_output) if os.path.exists(final_video_output) else 0

@@ -9,11 +9,30 @@
   let selectedVideoPhotos = [];
   let hostVideoFile = null;
 
+  function syncTelegramSafeArea() {
+    const safeTop = Number(tg?.safeAreaInset?.top || 0);
+    const contentTop = Number(tg?.contentSafeAreaInset?.top || 0);
+    let totalTop = safeTop + contentTop;
+    if (tg?.isFullscreen && totalTop < 48) {
+      totalTop = 52;
+    }
+    document.documentElement.style.setProperty("--app-tg-top", totalTop > 0 ? `${totalTop}px` : "0px");
+  }
+
   if (tg) {
     tg.ready();
     tg.expand();
     if (tg.setHeaderColor) tg.setHeaderColor("#0f111a");
     if (tg.setBackgroundColor) tg.setBackgroundColor("#0f111a");
+    syncTelegramSafeArea();
+    if (typeof tg.onEvent === "function") {
+      try {
+        tg.onEvent("safeAreaChanged", syncTelegramSafeArea);
+        tg.onEvent("contentSafeAreaChanged", syncTelegramSafeArea);
+        tg.onEvent("fullscreenChanged", syncTelegramSafeArea);
+        tg.onEvent("viewportChanged", syncTelegramSafeArea);
+      } catch (e) {}
+    }
   }
 
   function escapeHtml(str) {
@@ -27,7 +46,15 @@
   }
 
   async function fetchSafeJson(url, options = {}) {
-    const res = await fetch(url, options);
+    let res;
+    try {
+      res = await fetch(url, options);
+    } catch (netErr) {
+      if (netErr && netErr.name === "AbortError") {
+        throw new Error("So'rov vaqti tugadi. Internet tezligini tekshirib qayta urinib ko'ring.");
+      }
+      throw new Error("Server bilan aloqa uzildi. Internetni tekshirib qayta urinib ko'ring.");
+    }
     const text = await res.text();
     let data = null;
     try {
@@ -832,14 +859,21 @@
   };
 
   // Setup file listeners
+  let activeOrigPreviewUrl = null;
   function setupUploadInputs() {
     const origInput = document.getElementById("input-original");
     const specInput = document.getElementById("input-special");
+    const maxAudioBytes = 50 * 1024 * 1024;
 
     if (origInput) {
       origInput.addEventListener("change", (e) => {
         const file = e.target.files[0];
         if (file) {
+          if (file.size > maxAudioBytes) {
+            alert("Telefon suhbati audiosi hajmi 50MB dan oshmasligi kerak!");
+            e.target.value = "";
+            return;
+          }
           originalFile = file;
           document.getElementById("filename-original").textContent = `${file.name} (${(file.size / (1024*1024)).toFixed(1)} MB)`;
           document.getElementById("file-info-original").classList.remove("hidden");
@@ -848,7 +882,11 @@
           const audioEl = document.getElementById("audio-preview-original");
           const playerCont = document.getElementById("player-container");
           if (audioEl && playerCont) {
-            audioEl.src = URL.createObjectURL(file);
+            if (activeOrigPreviewUrl) {
+              try { URL.revokeObjectURL(activeOrigPreviewUrl); } catch (err) {}
+            }
+            activeOrigPreviewUrl = URL.createObjectURL(file);
+            audioEl.src = activeOrigPreviewUrl;
             playerCont.classList.remove("hidden");
             const timingInputs = document.getElementById("timing-inputs");
             if (timingInputs) timingInputs.classList.remove("hidden");
@@ -870,6 +908,11 @@
       specInput.addEventListener("change", (e) => {
         const file = e.target.files[0];
         if (file) {
+          if (file.size > maxAudioBytes) {
+            alert("Maxsus musiqa fayli hajmi 50MB dan oshmasligi kerak!");
+            e.target.value = "";
+            return;
+          }
           specialFile = file;
           document.getElementById("filename-special").textContent = `${file.name} (${(file.size / (1024*1024)).toFixed(1)} MB)`;
           document.getElementById("file-info-special").classList.remove("hidden");
@@ -1103,10 +1146,21 @@
     }
   };
 
+  let activePhotoThumbUrls = [];
+
+  async function cloneSmallFileToMemory(file, fallbackName) {
+    try {
+      const buf = await file.arrayBuffer();
+      return new File([buf], file.name || fallbackName, { type: file.type || "image/jpeg" });
+    } catch (e) {
+      return file;
+    }
+  }
+
   function optimizePhotoFile(file) {
     return new Promise((resolve) => {
       if (!file.type || !file.type.startsWith("image/") || file.size <= 500 * 1024) {
-        resolve(file);
+        cloneSmallFileToMemory(file, "photo.jpg").then(resolve);
         return;
       }
       const img = new Image();
@@ -1136,13 +1190,13 @@
             const optimized = new File([blob], cleanName, { type: "image/jpeg" });
             resolve(optimized);
           } else {
-            resolve(file);
+            cloneSmallFileToMemory(file, "photo.jpg").then(resolve);
           }
         }, "image/jpeg", 0.85);
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
-        resolve(file);
+        cloneSmallFileToMemory(file, "photo.jpg").then(resolve);
       };
       img.src = url;
     });
@@ -1164,6 +1218,7 @@
         }
       }
     }
+    e.target.value = "";
     renderVideoPhotosGallery();
   };
 
@@ -1187,6 +1242,11 @@
 
     if (!countBadge || !prevContainer || !grid) return;
 
+    for (const oldUrl of activePhotoThumbUrls) {
+      try { URL.revokeObjectURL(oldUrl); } catch (e) {}
+    }
+    activePhotoThumbUrls = [];
+
     const count = selectedVideoPhotos.length;
     countBadge.textContent = `${count} / 70 ta`;
 
@@ -1208,6 +1268,7 @@
 
     grid.innerHTML = selectedVideoPhotos.map((file, idx) => {
       const url = URL.createObjectURL(file);
+      activePhotoThumbUrls.push(url);
       return `
         <div class="photo-thumb-item" title="${escapeHtml(file.name)}">
           <img src="${url}" alt="Photo ${idx+1}">
@@ -1308,6 +1369,16 @@
     return isNaN(val) ? null : val;
   }
 
+  async function readSliceAsBlob(file, start, end, friendlyLabel) {
+    try {
+      const slice = file.slice(start, end);
+      const ab = await slice.arrayBuffer();
+      return new Blob([ab], { type: "application/octet-stream" });
+    } catch (e) {
+      throw new Error(`Tanlangan "${friendlyLabel}" (${file.name || "fayl"}) qurilmadan o'qib bo'lmadi. Iltimos, shu faylni qaytadan tanlang.`);
+    }
+  }
+
   window.submitAudioOrder = async function () {
     if (!originalFile) {
       alert("Iltimos, telefon suhbati audiosini tanlang!");
@@ -1332,48 +1403,30 @@
     const btn = document.getElementById("btn-submit-order");
     const progressContainer = document.getElementById("upload-progress-container");
     const progressText = document.getElementById("upload-progress-text");
+    const progressFill = document.getElementById("upload-progress-fill");
+
+    const setProgress = (pct, msg) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      if (progressFill) progressFill.style.width = `${clamped}%`;
+      if (progressText && msg) progressText.textContent = msg;
+    };
 
     btn.disabled = true;
     btn.style.opacity = "0.5";
     progressContainer.classList.remove("hidden");
-    progressText.textContent = isVideoModeActive 
-      ? "Fayllar (audio, rasmlar, video) yuklanmoqda va tekshirilmoqda..."
-      : "Fayllar yuklanmoqda va tekshirilmoqda...";
+    setProgress(2, isVideoModeActive
+      ? "Yuklash sessiyasi tayyorlanmoqda (audio, rasmlar, video)..."
+      : "Yuklash sessiyasi tayyorlanmoqda...");
 
-    const formData = new FormData();
-    formData.append("original_recording", originalFile);
-    formData.append("special_music", specialFile);
-    formData.append("is_video_mode", isVideoModeActive ? "true" : "false");
-
-    if (isVideoModeActive) {
-      for (const photo of selectedVideoPhotos) {
-        formData.append("video_photos", photo);
-      }
-      if (hostVideoFile) {
-        formData.append("host_video", hostVideoFile);
-      }
-      const hostPos = document.querySelector('input[name="host_video_pos"]:checked')?.value || "intro";
-      formData.append("host_video_position", hostPos);
-    }
-
-    // Optional custom timings
     const audioTitleInput = document.getElementById("input-audio-title")?.value?.trim();
-    if (audioTitleInput) formData.append("audio_title", audioTitleInput);
-
     const wStartInput = document.getElementById("input-wishes-start")?.value;
     const wEndInput = document.getElementById("input-wishes-end")?.value;
     const wStart = parseTimeStringToSeconds(wStartInput);
     const wEnd = parseTimeStringToSeconds(wEndInput);
-    if (wStart !== null) formData.append("custom_wishes_start_seconds", wStart);
-    if (wEnd !== null) formData.append("custom_call_ending_seconds", wEnd);
-
-    // Optional custom background tracks
     const starterTrack = document.getElementById("select-starter-music")?.value;
     const wishesTrack = document.getElementById("select-wishes-music")?.value;
     const endingTrack = document.getElementById("select-ending-music")?.value;
-    if (starterTrack) formData.append("custom_starter_track_id", starterTrack);
-    if (wishesTrack) formData.append("custom_wishes_track_id", wishesTrack);
-    if (endingTrack) formData.append("custom_ending_track_id", endingTrack);
+    const hostPos = document.querySelector('input[name="host_video_pos"]:checked')?.value || "intro";
 
     if (currentBgPreviewAudio) {
       currentBgPreviewAudio.pause();
@@ -1381,14 +1434,208 @@
       document.querySelectorAll("[id^='btn-preview-']").forEach(b => b.textContent = "▶️");
     }
 
+    const getActiveToken = () => authToken || sessionStorage.getItem("vivern_token");
+
+    const initDraftSession = async (reauthTried = false) => {
+      if (!getActiveToken()) {
+        await initAuth();
+      }
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 30000);
+      let res;
+      try {
+        res = await fetch("/api/orders/uploads/init", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${getActiveToken()}`
+          },
+          body: JSON.stringify({
+            is_video_mode: Boolean(isVideoModeActive),
+            audio_title: audioTitleInput || null,
+            host_video_position: isVideoModeActive ? hostPos : "intro",
+            custom_wishes_start_seconds: wStart,
+            custom_call_ending_seconds: wEnd,
+            custom_starter_track_id: starterTrack || null,
+            custom_wishes_track_id: wishesTrack || null,
+            custom_ending_track_id: endingTrack || null,
+          }),
+          signal: ctrl.signal
+        });
+      } catch (e) {
+        clearTimeout(tid);
+        if (e && e.name === "AbortError") {
+          throw new Error("Server javob berish vaqti tugadi. Qayta urinib ko'ring.");
+        }
+        throw new Error("Server bilan aloqa uzildi. Internetni tekshirib qayta urinib ko'ring.");
+      }
+      clearTimeout(tid);
+      if (res.status === 401 && !reauthTried) {
+        await initAuth();
+        return initDraftSession(true);
+      }
+      const txt = await res.text();
+      let payload = null;
+      try { payload = JSON.parse(txt); } catch (e) { payload = { detail: txt || res.statusText }; }
+      if (!res.ok) {
+        throw new Error(payload?.detail || "Yuklash sessiyasini boshlab bo'lmadi");
+      }
+      return payload;
+    };
+
+    const uploadSingleChunk = async (draftId, fieldName, fileIndex, chunkIndex, totalChunks, filename, chunkBlob, friendlyLabel) => {
+      const maxAttempts = 4;
+      let lastErr = null;
+      let reauthed = false;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const fd = new FormData();
+        fd.append("field_name", fieldName);
+        fd.append("file_index", String(fileIndex));
+        fd.append("chunk_index", String(chunkIndex));
+        fd.append("total_chunks", String(totalChunks));
+        fd.append("filename", filename || "upload.bin");
+        fd.append("chunk", chunkBlob, filename || "chunk.bin");
+
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 45000);
+        try {
+          const res = await fetch(`/api/orders/uploads/${draftId}/chunk`, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${getActiveToken()}`
+            },
+            body: fd,
+            signal: ctrl.signal
+          });
+          clearTimeout(tid);
+
+          if (res.status === 401 && !reauthed) {
+            reauthed = true;
+            await initAuth();
+            continue;
+          }
+
+          const txt = await res.text();
+          let data = null;
+          try { data = JSON.parse(txt); } catch (e) { data = { detail: txt || res.statusText }; }
+
+          if (res.ok) {
+            return data;
+          }
+
+          // Fail immediately on permanent client errors (validation, size, balance)
+          if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+            throw new Error(data?.detail || `Yuklashda xatolik (${res.status})`);
+          }
+          lastErr = new Error(data?.detail || `Server xatosi (${res.status})`);
+        } catch (err) {
+          clearTimeout(tid);
+          if (err && err.message && !["Failed to fetch", "Load failed"].includes(err.message) && err.name !== "AbortError" && !err.message.startsWith("Server xatosi")) {
+            // Re-throw non-transient validation errors directly
+            if (!/network|fetch|abort|timeout/i.test(err.message)) {
+              throw err;
+            }
+          }
+          lastErr = err;
+        }
+
+        if (attempt < maxAttempts - 1) {
+          const delayMs = 700 * Math.pow(2, attempt);
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+
+      throw new Error(
+        `Internet aloqasi uzildi yoki beqaror (${friendlyLabel}). Iltimos, aloqani tekshirib qayta urinib ko'ring.`
+      );
+    };
+
     try {
-      const data = await fetchSafeJson("/api/orders/create", {
+      const initData = await initDraftSession();
+      const draftId = initData.draft_id;
+      const chunkSize = initData.chunk_size || 1572864;
+
+      const photosToSend = isVideoModeActive ? selectedVideoPhotos.slice(0, 70) : [];
+      const totalBytes = Math.max(
+        1,
+        (originalFile.size || 1) +
+        (specialFile.size || 1) +
+        (isVideoModeActive
+          ? photosToSend.reduce((acc, f) => acc + (f.size || 1), 0) + (hostVideoFile?.size || 1)
+          : 0)
+      );
+      let uploadedBytes = 0;
+
+      const updateUploadBar = (addedBytes, labelText) => {
+        uploadedBytes += addedBytes;
+        const pct = Math.min(94, Math.max(3, Math.round((uploadedBytes / totalBytes) * 94)));
+        setProgress(pct, `${pct}% — ${labelText}`);
+      };
+
+      const uploadFileInChunks = async (file, fieldName, fileIndex, friendlyLabel) => {
+        const fileSize = Math.max(1, file.size || 0);
+        const totalChunks = Math.max(1, Math.ceil(fileSize / chunkSize));
+        for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
+          const start = cIdx * chunkSize;
+          const end = Math.min(file.size, start + chunkSize);
+          const chunkBlob = await readSliceAsBlob(file, start, end, friendlyLabel);
+          const partLabel = totalChunks > 1 ? `${friendlyLabel} (${cIdx + 1}/${totalChunks})` : friendlyLabel;
+          setProgress(
+            Math.min(94, Math.max(3, Math.round((uploadedBytes / totalBytes) * 94))),
+            `${Math.round((uploadedBytes / totalBytes) * 94)}% — ${partLabel} yuklanmoqda...`
+          );
+          await uploadSingleChunk(
+            draftId,
+            fieldName,
+            fileIndex,
+            cIdx,
+            totalChunks,
+            file.name || `${fieldName}.bin`,
+            chunkBlob,
+            friendlyLabel
+          );
+          updateUploadBar(end - start, `${friendlyLabel} yuklandi`);
+        }
+      };
+
+      // 1 & 2. Audio files
+      await uploadFileInChunks(originalFile, "original_recording", 0, "Suhbat audiosi");
+      await uploadFileInChunks(specialFile, "special_music", 0, "Maxsus musiqa");
+
+      // 3. Video Mode: Photos (2 concurrent small uploads) + Host promo video
+      if (isVideoModeActive) {
+        let nextPhotoIdx = 0;
+        let finishedPhotos = 0;
+        const workerCount = Math.min(2, photosToSend.length);
+        const photoWorkers = Array.from({ length: workerCount }, async () => {
+          while (true) {
+            const idx = nextPhotoIdx++;
+            if (idx >= photosToSend.length) break;
+            const photo = photosToSend[idx];
+            await uploadFileInChunks(photo, "video_photo", idx, `Rasmlar (${idx + 1}/${photosToSend.length})`);
+          }
+        });
+        await Promise.all(photoWorkers);
+
+        if (hostVideoFile) {
+          await uploadFileInChunks(hostVideoFile, "host_video", 0, "Reklama videosi");
+        }
+      }
+
+      // 4. Finalize staged order on server
+      setProgress(96, "96% — Fayllar tekshirilmoqda va navbatga qo'yilmoqda...");
+      const finalizeCtrl = new AbortController();
+      const finalizeTid = setTimeout(() => finalizeCtrl.abort(), 90000);
+      await fetchSafeJson(`/api/orders/uploads/${draftId}/finalize`, {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${authToken}`
+          "Authorization": `Bearer ${getActiveToken()}`
         },
-        body: formData
-      });
+        signal: finalizeCtrl.signal
+      }).finally(() => clearTimeout(finalizeTid));
+
+      setProgress(100, "100% — Buyurtma qabul qilindi!");
 
       // Reset inputs
       originalFile = null;
@@ -1399,6 +1646,10 @@
       if (audioEl) {
         audioEl.pause();
         audioEl.removeAttribute("src");
+      }
+      if (activeOrigPreviewUrl) {
+        try { URL.revokeObjectURL(activeOrigPreviewUrl); } catch (e) {}
+        activeOrigPreviewUrl = null;
       }
       const playerCont = document.getElementById("player-container");
       if (playerCont) playerCont.classList.add("hidden");
@@ -1423,7 +1674,7 @@
       const photosInput = document.getElementById("input-video-photos");
       if (photosInput) photosInput.value = "";
 
-      // If paid order, deduct 10 coins locally and refresh
+      // Deduct coins locally & refresh
       const totalAllowed = 3 + (currentUser?.extra_trials || 0);
       const remaining = Math.max(0, totalAllowed - (currentUser?.trial_count || 0));
       const isPaused = Boolean(currentUser?.save_trials);
@@ -1439,11 +1690,15 @@
       // Switch to orders history
       switchTab("orders");
     } catch (err) {
-      alert("Xatolik: " + err.message);
+      const msg = (err && err.message && !/^Failed to fetch$/i.test(err.message))
+        ? err.message
+        : "Internet aloqasi uzildi. Iltimos, qayta urinib ko'ring.";
+      alert("Xatolik: " + msg);
     } finally {
       btn.disabled = false;
       btn.style.opacity = "1";
       progressContainer.classList.add("hidden");
+      setProgress(0, "");
     }
   };
 
@@ -1612,6 +1867,10 @@
           document.exitFullscreen().catch(() => {});
         }
       } catch (e) {}
+    }
+    setTimeout(syncTelegramSafeArea, 100);
+    if (window.VivernSeasons && typeof window.VivernSeasons.resize === "function") {
+      setTimeout(() => window.VivernSeasons.resize(), 140);
     }
   };
 
@@ -2003,6 +2262,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     initTheme();
+    syncTelegramSafeArea();
     if (localStorage.getItem("vivern_open_fully") === "1") {
       document.body.classList.add("open-fully");
     }

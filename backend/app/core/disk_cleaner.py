@@ -59,17 +59,24 @@ def run_disk_cleanup(force: bool = False):
             pass
 
     # 2. Clean storage/uploads
-    # Photos and host videos from past orders can be safely removed if older than 2 hours (or 5 min if critical)
+    # Photos and host videos from past orders can be safely removed if older than 30 min (or 5 min if critical).
+    # Also prune abandoned staged upload drafts (_draft_* / _tmp_*).
     uploads_dir = storage_path / "uploads"
     if uploads_dir.exists():
-        max_age_sec = 1800 if not is_crit else 120  # 30 min normally, 2 min if critical
+        max_age_sec = 1800 if not is_crit else 300
         for f in uploads_dir.iterdir():
+            if f.is_dir() and (f.name.startswith("_draft_") or f.name.startswith("_tmp_")):
+                try:
+                    if is_crit or (now - f.stat().st_mtime) > max_age_sec:
+                        shutil.rmtree(f, ignore_errors=True)
+                except Exception:
+                    pass
+                continue
             if f.is_file() and not f.name.endswith(".gitkeep"):
                 try:
                     file_age = now - f.stat().st_mtime
-                    # Prioritize cleaning photos, video clips, and older customer recordings
                     is_photo_or_video = ("_photo_" in f.name or "_host_video" in f.name or f.suffix.lower() in [".jpg", ".jpeg", ".png", ".mp4", ".mov"])
-                    if is_crit or file_age > max_age_sec or (is_photo_or_video and file_age > 300):
+                    if is_crit or file_age > max_age_sec or (is_photo_or_video and file_age > 900):
                         sz = f.stat().st_size
                         f.unlink()
                         freed_bytes += sz
