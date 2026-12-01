@@ -40,7 +40,7 @@
         canvas.id = "vivern-season-canvas";
         canvas.setAttribute("aria-hidden", "true");
         canvas.style.cssText =
-          "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:40;transition:opacity 0.5s ease;";
+          "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:0;transition:opacity 0.5s ease;";
         document.body.prepend(canvas);
       }
       ctx = canvas.getContext("2d");

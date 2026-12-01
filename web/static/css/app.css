@@ -140,14 +140,19 @@ header {
 
 main {
   flex: 1;
+  position: relative;
+  z-index: 2;
   max-width: 600px;
   width: 100%;
   margin: 0 auto;
   padding: 16px;
+  transition: max-width 0.3s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .card {
-  background: rgba(22, 27, 46, 0.62);
+  position: relative;
+  z-index: 2;
+  background: rgba(20, 24, 42, 0.84);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -872,4 +877,242 @@ body.light-theme .video-mode-toggle.active .vm-switch-knob {
   justify-content: center;
   cursor: pointer;
   line-height: 1;
+}
+
+/* ========================================================
+   Open Fully Button & Multi-Device Responsive Mode (Image 4)
+   ======================================================== */
+.btn-open-fully {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-main);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn-open-fully:hover, .btn-open-fully:active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: var(--accent-gold);
+  color: #fff;
+}
+
+.btn-open-fully.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(139, 92, 246, 0.22));
+  border-color: var(--accent-gold);
+  color: var(--accent-gold);
+  box-shadow: 0 2px 12px rgba(245, 158, 11, 0.2);
+}
+
+body.light-theme .btn-open-fully {
+  background: rgba(0, 0, 0, 0.06);
+  border-color: rgba(0, 0, 0, 0.14);
+  color: var(--text-main);
+}
+
+body.light-theme .btn-open-fully.active {
+  background: rgba(194, 120, 3, 0.14);
+  border-color: var(--accent-gold);
+  color: var(--accent-gold);
+}
+
+/* Responsive Open Fully Mode across Phone, Tablet, Laptop & Desktop */
+body.open-fully main {
+  max-width: min(1240px, 96vw);
+}
+
+@media (min-width: 768px) {
+  body.open-fully #page-create:not(.hidden) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+  body.open-fully #page-create > .status-banner,
+  body.open-fully #page-create > #card-video-mode-section,
+  body.open-fully #page-create > .card-full-span {
+    grid-column: 1 / -1;
+  }
+  body.open-fully #page-create > .card {
+    margin-bottom: 0 !important;
+  }
+  body.open-fully #orders-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+  body.open-fully #orders-list > .card {
+    margin-bottom: 0 !important;
+  }
+  body.open-fully #page-account:not(.hidden) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+  body.open-fully #page-account > .card:last-child {
+    grid-column: 1 / -1;
+  }
+  body.open-fully #users-list-container {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  body.open-fully #users-list-container > .user-compact-card {
+    margin-bottom: 0;
+  }
+}
+
+@media (min-width: 1120px) {
+  body.open-fully #orders-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  body.open-fully #users-list-container {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ========================================================
+   Custom Inline Video Player & Mobile Fullscreen Modal (Image 1)
+   ======================================================== */
+.vivern-video-wrap {
+  position: relative;
+  width: 190px;
+  aspect-ratio: 9 / 16;
+  max-height: 295px;
+  margin: 0 auto;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+  border: 1.5px solid rgba(236, 72, 153, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.vivern-video-center-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  z-index: 3;
+  transition: transform 0.15s ease, opacity 0.2s ease;
+}
+
+.vivern-video-center-play:active {
+  transform: translate(-50%, -50%) scale(0.92);
+}
+
+.vivern-video-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 20px 8px 7px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.88));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 4;
+}
+
+.vivern-video-seek {
+  width: 100%;
+  height: 4px;
+  accent-color: #ec4899;
+  cursor: pointer;
+}
+
+.vivern-video-btn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vivern-vbtn {
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
+  color: #fff;
+  border-radius: 6px;
+  width: 28px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.vivern-vbtn:hover, .vivern-vbtn:active {
+  background: rgba(236, 72, 153, 0.5);
+}
+
+.vivern-video-time {
+  font-size: 0.66rem;
+  font-family: monospace;
+  color: #e2e8f0;
+  flex: 1;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.vivern-fullscreen-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(4, 6, 12, 0.98);
+  z-index: 99999;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+.vivern-fullscreen-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 4px 10px;
+  flex-shrink: 0;
+}
+
+.vivern-fullscreen-video-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vivern-fullscreen-video-stage video {
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #000;
 }

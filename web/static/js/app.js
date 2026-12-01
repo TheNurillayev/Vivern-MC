@@ -1457,7 +1457,7 @@
           btnEl.innerHTML = origHtml;
           btnEl.disabled = false;
         }
-      }, 4000);
+      }, 2000);
     }
     const cleanTitle = (orderTitle && orderTitle.trim())
       ? orderTitle.trim().replace(/[^\w\s-]/g, '').replace(/[-\s]+/g, '_')
@@ -1465,6 +1465,14 @@
     const fileName = cleanTitle ? `${cleanTitle}.mp3` : `Vivern_MC_${orderId.substring(0, 8)}.mp3`;
     const dlUrl = `/api/orders/${orderId}/download`;
     const fullUrl = new URL(dlUrl, window.location.origin).href;
+
+    try {
+      const headRes = await fetch(fullUrl, { method: "HEAD" });
+      if (!headRes.ok) {
+        alert("Kechirasiz, ushbu buyurtmaning audio fayli server xotirasida topilmadi (tozalangan bo'lishi mumkin).");
+        return;
+      }
+    } catch (e) {}
 
     // Telegram Mini App: openLink directly triggers phone browser native file download
     if (window.Telegram?.WebApp?.openLink) {
@@ -1512,7 +1520,7 @@
           btnEl.innerHTML = origHtml;
           btnEl.disabled = false;
         }
-      }, 4000);
+      }, 2000);
     }
     const cleanTitle = (orderTitle && orderTitle.trim())
       ? orderTitle.trim().replace(/[^\w\s-]/g, '').replace(/[-\s]+/g, '_')
@@ -1520,6 +1528,14 @@
     const fileName = cleanTitle ? `${cleanTitle}.mp4` : `Vivern_MC_Video_${orderId.substring(0, 8)}.mp4`;
     const dlUrl = `/api/orders/${orderId}/download-video`;
     const fullUrl = new URL(dlUrl, window.location.origin).href;
+
+    try {
+      const headRes = await fetch(fullUrl, { method: "HEAD" });
+      if (!headRes.ok) {
+        alert("Kechirasiz, ushbu buyurtmaning video fayli server xotirasida topilmadi.");
+        return;
+      }
+    } catch (e) {}
 
     // Telegram Mini App: openLink directly triggers phone browser native video download
     if (window.Telegram?.WebApp?.openLink) {
@@ -1556,6 +1572,184 @@
         btnEl.disabled = false;
       }
     }
+  };
+
+  /* -------------------------------------------------------------
+     Open Fully (Responsive Desktop/Tablet/Mobile Fullscreen Toggle)
+     ------------------------------------------------------------- */
+  function syncOpenFullyUI() {
+    const isFull = document.body.classList.contains("open-fully");
+    const btn = document.getElementById("btn-open-fully");
+    if (btn) {
+      btn.classList.toggle("active", isFull);
+      const lbl = btn.querySelector(".of-label");
+      const ico = btn.querySelector(".of-icon");
+      if (lbl) lbl.textContent = isFull ? "Normal" : "Open fully";
+      if (ico) ico.textContent = isFull ? "🗗" : "⛶";
+    }
+  }
+
+  window.toggleOpenFully = function () {
+    const willOpenFull = !document.body.classList.contains("open-fully");
+    document.body.classList.toggle("open-fully", willOpenFull);
+    localStorage.setItem("vivern_open_fully", willOpenFull ? "1" : "0");
+    syncOpenFullyUI();
+
+    if (window.Telegram?.WebApp) {
+      try {
+        if (window.Telegram.WebApp.expand) window.Telegram.WebApp.expand();
+        if (willOpenFull && window.Telegram.WebApp.requestFullscreen) {
+          window.Telegram.WebApp.requestFullscreen();
+        } else if (!willOpenFull && window.Telegram.WebApp.exitFullscreen) {
+          window.Telegram.WebApp.exitFullscreen();
+        }
+      } catch (e) {}
+    } else {
+      try {
+        if (willOpenFull && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        } else if (!willOpenFull && document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch (e) {}
+    }
+  };
+
+  /* -------------------------------------------------------------
+     Custom Inline Video Player + Fullscreen Lightbox Modal (Image 1)
+     ------------------------------------------------------------- */
+  function formatMediaTime(sec) {
+    if (!sec || isNaN(sec) || !isFinite(sec)) return "0:00";
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s < 10 ? "0" : ""}${s}`;
+  }
+
+  window.toggleInlineVideoPlay = function (orderId) {
+    const vid = document.getElementById(`video-player-${orderId}`);
+    if (!vid) return;
+    if (vid.paused) {
+      document.querySelectorAll("video[id^='video-player-']").forEach((v) => {
+        if (v !== vid && !v.paused) {
+          v.pause();
+          const oid = v.id.replace("video-player-", "");
+          updateInlinePlayIcons(oid, false);
+        }
+      });
+      vid.play().then(() => updateInlinePlayIcons(orderId, true)).catch(() => {});
+    } else {
+      vid.pause();
+      updateInlinePlayIcons(orderId, false);
+    }
+  };
+
+  function updateInlinePlayIcons(orderId, isPlaying) {
+    const centerBtn = document.getElementById(`vplay-center-${orderId}`);
+    const barBtn = document.getElementById(`vbtn-play-${orderId}`);
+    if (centerBtn) centerBtn.style.display = isPlaying ? "none" : "flex";
+    if (barBtn) barBtn.textContent = isPlaying ? "⏸" : "▶";
+  }
+
+  window.onInlineVideoMeta = function (orderId) {
+    const vid = document.getElementById(`video-player-${orderId}`);
+    const timeEl = document.getElementById(`vtime-${orderId}`);
+    if (vid && timeEl) {
+      timeEl.textContent = `${formatMediaTime(vid.currentTime)} / ${formatMediaTime(vid.duration)}`;
+    }
+  };
+
+  window.onInlineVideoTimeUpdate = function (orderId) {
+    const vid = document.getElementById(`video-player-${orderId}`);
+    const seekEl = document.getElementById(`vseek-${orderId}`);
+    const timeEl = document.getElementById(`vtime-${orderId}`);
+    if (!vid) return;
+    if (seekEl && vid.duration > 0) {
+      seekEl.value = String(Math.round((vid.currentTime / vid.duration) * 1000));
+    }
+    if (timeEl) {
+      timeEl.textContent = `${formatMediaTime(vid.currentTime)} / ${formatMediaTime(vid.duration)}`;
+    }
+    updateInlinePlayIcons(orderId, !vid.paused);
+  };
+
+  window.onInlineVideoEnded = function (orderId) {
+    updateInlinePlayIcons(orderId, false);
+  };
+
+  window.onInlineVideoSeek = function (orderId, rangeVal) {
+    const vid = document.getElementById(`video-player-${orderId}`);
+    if (vid && vid.duration > 0) {
+      vid.currentTime = (parseFloat(rangeVal) / 1000) * vid.duration;
+    }
+  };
+
+  window.toggleInlineVideoMute = function (orderId) {
+    const vid = document.getElementById(`video-player-${orderId}`);
+    const btn = document.getElementById(`vmute-${orderId}`);
+    if (!vid) return;
+    vid.muted = !vid.muted;
+    if (btn) btn.textContent = vid.muted ? "🔇" : "🔊";
+  };
+
+  let fsActiveOrderId = null;
+
+  window.openVideoFullscreenModal = function (orderId, orderTitle = "") {
+    const inlineVid = document.getElementById(`video-player-${orderId}`);
+    const modal = document.getElementById("modal-video-fullscreen");
+    const fsVid = document.getElementById("fullscreen-video-el");
+    const fsTitle = document.getElementById("fs-video-title");
+    const fsDlBtn = document.getElementById("btn-fs-download");
+    if (!modal || !fsVid) return;
+
+    fsActiveOrderId = orderId;
+    const startSec = inlineVid ? (inlineVid.currentTime || 0) : 0;
+    if (inlineVid && !inlineVid.paused) {
+      inlineVid.pause();
+      updateInlinePlayIcons(orderId, false);
+    }
+
+    if (fsTitle) {
+      fsTitle.textContent = (orderTitle && orderTitle.trim()) ? `🎬 ${orderTitle}` : `🎬 Buyurtma #${orderId.substring(0, 8)}`;
+    }
+    if (fsDlBtn) {
+      fsDlBtn.onclick = () => window.downloadOrderVideo(orderId, fsDlBtn, orderTitle);
+    }
+
+    const srcUrl = `/api/orders/${orderId}/stream-video`;
+    fsVid.src = srcUrl;
+    fsVid.onloadedmetadata = () => {
+      if (startSec > 0 && fsVid.duration > startSec) {
+        fsVid.currentTime = startSec;
+      }
+      fsVid.play().catch(() => {});
+    };
+    modal.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    fsVid.play().catch(() => {});
+
+    if (window.Telegram?.WebApp?.expand) {
+      try { window.Telegram.WebApp.expand(); } catch (e) {}
+    }
+  };
+
+  window.closeVideoFullscreenModal = function () {
+    const modal = document.getElementById("modal-video-fullscreen");
+    const fsVid = document.getElementById("fullscreen-video-el");
+    if (fsVid) {
+      const endSec = fsVid.currentTime || 0;
+      if (fsActiveOrderId) {
+        const inlineVid = document.getElementById(`video-player-${fsActiveOrderId}`);
+        if (inlineVid && endSec > 0 && isFinite(inlineVid.duration)) {
+          try { inlineVid.currentTime = Math.min(endSec, inlineVid.duration); } catch (e) {}
+        }
+      }
+      fsVid.pause();
+      fsVid.removeAttribute("src");
+      fsVid.load();
+    }
+    if (modal) modal.classList.add("hidden");
+    document.body.style.overflow = "";
+    fsActiveOrderId = null;
   };
 
   let orderPendingDelete = null;
@@ -1714,10 +1908,26 @@
                 ${o.is_video_mode ? `
                   <div style="margin-bottom: 10px; text-align: center;">
                     ${o.has_video ? `
-                      <div style="position: relative; width: 170px; aspect-ratio: 9 / 16; max-height: 260px; margin: 0 auto; border-radius: 12px; overflow: hidden; background: #000; border: 1.5px solid rgba(236, 72, 153, 0.45); box-shadow: 0 4px 14px rgba(0,0,0,0.45);">
-                        <video id="video-player-${o.id}" src="${streamVideoUrl}" playsinline webkit-playsinline preload="metadata" controls style="width: 100%; height: 100%; object-fit: contain; display: block; background: #000;">
-                          Brauzeringiz videoni qo'llab-quvvatlamaydi.
-                        </video>
+                      <div class="vivern-video-wrap">
+                        <video id="video-player-${o.id}" src="${streamVideoUrl}" playsinline webkit-playsinline preload="metadata" onclick="toggleInlineVideoPlay('${o.id}')" onloadedmetadata="onInlineVideoMeta('${o.id}')" ontimeupdate="onInlineVideoTimeUpdate('${o.id}')" onended="onInlineVideoEnded('${o.id}')" style="width: 100%; height: 100%; object-fit: contain; display: block; background: #000;"></video>
+                        <button type="button" id="vplay-center-${o.id}" class="vivern-video-center-play" onclick="toggleInlineVideoPlay('${o.id}')" title="Videoni ko'rish">
+                          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" style="margin-left:2px;">
+                            <path d="M8 5v14l11-7z"/>
+                          </svg>
+                        </button>
+                        <div class="vivern-video-controls" onclick="event.stopPropagation()">
+                          <input type="range" id="vseek-${o.id}" class="vivern-video-seek" min="0" max="1000" value="0" oninput="onInlineVideoSeek('${o.id}', this.value)">
+                          <div class="vivern-video-btn-row">
+                            <button type="button" id="vbtn-play-${o.id}" class="vivern-vbtn" onclick="toggleInlineVideoPlay('${o.id}')" title="Ijro etish / To'xtatish">▶</button>
+                            <span id="vtime-${o.id}" class="vivern-video-time">0:00 / ${formatMediaTime(o.output_video_duration || o.output_audio_duration || 0)}</span>
+                            <button type="button" id="vmute-${o.id}" class="vivern-vbtn" onclick="toggleInlineVideoMute('${o.id}')" title="Ovozni o'chirish/yoqish">🔊</button>
+                            <button type="button" class="vivern-vbtn" onclick="openVideoFullscreenModal('${o.id}', '${escapeHtml(o.audio_title || '')}')" title="To'liq ekranda ochish" style="background: rgba(236, 72, 153, 0.35);">
+                              <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+                              </svg>
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     ` : `
                       <div style="padding: 12px; border-radius: 10px; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.25); color: var(--text-muted); font-size: 0.78rem;">
@@ -1726,7 +1936,7 @@
                     `}
                   </div>
                 ` : ''}
-                ${o.has_audio ? `<audio controls preload="metadata" src="${streamAudioUrl}" style="width:100%; height:36px;"></audio>` : ''}
+                <audio controls preload="metadata" src="${streamAudioUrl}" style="width:100%; height:36px;"></audio>
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; margin-bottom: 4px;">
                   <span style="font-size: 0.75rem; color: ${o.delivered_to_telegram ? 'var(--accent-emerald)' : 'var(--accent-gold)'};">
                     ${o.delivered_to_telegram ? '✓ Telegram botingizga ham yuborildi' : (o.is_video_mode ? '📲 Mini App orqali videoni yuklab oling' : '✓ Tayyorlandi')}
@@ -1740,11 +1950,11 @@
                     <button type="button" onclick="downloadOrderVideo('${o.id}', this, '${escapeHtml(o.audio_title || '')}')" class="btn" style="flex: 1.4; min-width: 130px; padding: 9px 12px; font-size: 0.82rem; font-weight: 700; border-radius: 10px; background: linear-gradient(135deg, #ec4899, #be185d); border: none; color: #fff; cursor: pointer; text-align: center; box-shadow: 0 4px 12px rgba(236, 72, 153, 0.35);">
                       🎬 Video Yuklash
                     </button>
-                  ` : '') : (o.has_audio ? `
-                    <button type="button" onclick="downloadOrderAudio('${o.id}', this, '${escapeHtml(o.audio_title || '')}')" class="btn" style="flex: 1.4; min-width: 120px; padding: 9px 10px; font-size: 0.82rem; font-weight: 600; border-radius: 10px; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #93c5fd; cursor: pointer; text-align: center;">
-                      ⬇️ MP3 Yuklash
+                  ` : '') : `
+                    <button type="button" onclick="downloadOrderAudio('${o.id}', this, '${escapeHtml(o.audio_title || '')}')" class="btn" style="flex: 1.4; min-width: 125px; padding: 9px 10px; font-size: 0.82rem; font-weight: 600; border-radius: 10px; background: rgba(59, 130, 246, 0.2); border: 1px solid rgba(59, 130, 246, 0.5); color: #93c5fd; cursor: pointer; text-align: center;">
+                      ⬇️ Audioni yuklash
                     </button>
-                  ` : '')}
+                  `}
                   <button type="button" onclick="promptDeleteOrder('${o.id}')" class="btn" style="flex: 1; min-width: 85px; padding: 9px 10px; font-size: 0.82rem; font-weight: 600; border-radius: 10px; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; cursor: pointer; text-align: center;">
                     🗑️ O'chirish
                   </button>
@@ -1793,6 +2003,10 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     initTheme();
+    if (localStorage.getItem("vivern_open_fully") === "1") {
+      document.body.classList.add("open-fully");
+    }
+    syncOpenFullyUI();
     initAuth();
     setupUploadInputs();
     loadLibraryMusicOptions();

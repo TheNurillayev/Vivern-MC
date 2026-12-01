@@ -92,10 +92,11 @@ def run_disk_cleanup(force: bool = False):
 
         for idx, (f_path, f_mtime, f_size) in enumerate(output_files):
             file_age = now - f_mtime
+            is_video_file = f_path.suffix.lower() == ".mp4"
             should_delete = False
-            if is_crit and idx >= 6:
+            if is_crit and idx >= 6 and (is_video_file or idx >= 14):
                 should_delete = True
-            elif file_age > (48 * 3600) and idx >= 10:
+            elif file_age > (72 * 3600) and idx >= 12 and is_video_file:
                 should_delete = True
 
             if should_delete:

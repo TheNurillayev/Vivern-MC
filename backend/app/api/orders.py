@@ -393,7 +393,7 @@ async def stream_output_audio(
     filename = _build_safe_filename(order, "mp3", "Vivern_MC")
     return _media_range_response(order.output_audio_path, "audio/mpeg", filename, inline=True, request=request)
 
-@router.get("/{order_id}/download")
+@router.api_route("/{order_id}/download", methods=["GET", "HEAD"])
 async def download_output_audio(
     order_id: str,
     request: Request,
@@ -403,9 +403,12 @@ async def download_output_audio(
     res = await db.execute(select(Order).where(Order.id == order_id))
     order = res.scalar_one_or_none()
     if not order or not order.output_audio_path or not os.path.exists(order.output_audio_path):
-        raise HTTPException(status_code=404, detail="Audio fayl hali tayyor emas yoki topilmadi")
+        raise HTTPException(status_code=404, detail="Audio fayl hali tayyor emas yoki serverdan o'chirilgan")
 
     filename = _build_safe_filename(order, "mp3", "Vivern_MC")
+    if request.method == "HEAD":
+        file_size = os.path.getsize(order.output_audio_path)
+        return Response(status_code=200, headers={"Content-Length": str(file_size), "Accept-Ranges": "bytes"})
     return _media_range_response(order.output_audio_path, "audio/mpeg", filename, inline=False, request=request)
 
 @router.get("/{order_id}/stream-video")
@@ -422,7 +425,7 @@ async def stream_output_video(
     filename = _build_safe_filename(order, "mp4", "Vivern_MC_Video")
     return _media_range_response(order.output_video_path, "video/mp4", filename, inline=True, request=request)
 
-@router.get("/{order_id}/download-video")
+@router.api_route("/{order_id}/download-video", methods=["GET", "HEAD"])
 async def download_output_video(
     order_id: str,
     request: Request,
@@ -432,9 +435,12 @@ async def download_output_video(
     res = await db.execute(select(Order).where(Order.id == order_id))
     order = res.scalar_one_or_none()
     if not order or not order.output_video_path or not os.path.exists(order.output_video_path):
-        raise HTTPException(status_code=404, detail="Video fayl hali tayyor emas yoki topilmadi")
+        raise HTTPException(status_code=404, detail="Video fayl hali tayyor emas yoki serverdan o'chirilgan")
 
     filename = _build_safe_filename(order, "mp4", "Vivern_MC_Video")
+    if request.method == "HEAD":
+        file_size = os.path.getsize(order.output_video_path)
+        return Response(status_code=200, headers={"Content-Length": str(file_size), "Accept-Ranges": "bytes"})
     return _media_range_response(order.output_video_path, "video/mp4", filename, inline=False, request=request)
 
 @router.delete("/{order_id}")

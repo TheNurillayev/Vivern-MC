@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Vivern MC - Admin Panel</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=20261201_v1">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261201_v2">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     /* Two Primary Horizontal Admin Navigation Buttons */
@@ -18,13 +18,17 @@
       margin-bottom: 20px;
     }
     .admin-nav-card {
+      position: relative;
+      z-index: 2;
       width: 100%;
       display: flex;
       align-items: center;
       justify-content: space-between;
       padding: 16px 18px;
       border-radius: 14px;
-      background: var(--bg-card);
+      background: rgba(20, 24, 42, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--border-color);
       color: var(--text-main);
       cursor: pointer;
@@ -531,6 +535,79 @@
     body.light-theme .season-option-card {
       background: rgba(0, 0, 0, 0.03);
     }
+
+    /* Layer all Admin UI above #vivern-season-canvas (z-index: 0) & adapt Open fully layout */
+    main {
+      position: relative;
+      z-index: 2;
+    }
+    .category-card,
+    .user-compact-card,
+    .admin-section,
+    .users-panel,
+    .season-card,
+    .music-upload-card {
+      position: relative;
+      z-index: 2;
+      background: rgba(20, 24, 42, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+    .user-search-input,
+    .users-toolbar-btn,
+    .btn-back-miniapp {
+      position: relative;
+      z-index: 2;
+    }
+    .user-search-input {
+      background: rgba(20, 24, 42, 0.9);
+    }
+    body.light-theme .admin-nav-card,
+    body.light-theme .category-card,
+    body.light-theme .user-compact-card,
+    body.light-theme .admin-section,
+    body.light-theme .users-panel,
+    body.light-theme .season-card,
+    body.light-theme .music-upload-card {
+      background: rgba(251, 248, 242, 0.94);
+    }
+    body.light-theme .user-search-input {
+      background: rgba(255, 255, 255, 0.94);
+    }
+    .admin-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    @media (max-width: 440px) {
+      header {
+        padding: 10px 12px;
+        gap: 6px;
+      }
+      .brand-title {
+        font-size: 0.92rem;
+      }
+      #admin-subtitle {
+        font-size: 0.65rem !important;
+      }
+      .btn-open-fully,
+      .btn-back-miniapp {
+        padding: 6px 9px !important;
+        font-size: 0.72rem !important;
+        gap: 4px !important;
+      }
+    }
+    @media (min-width: 768px) {
+      body.open-fully .admin-nav-cards {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+      }
+      body.open-fully .admin-nav-card {
+        height: 100%;
+      }
+    }
   </style>
 </head>
 <body>
@@ -542,10 +619,16 @@
         <div style="font-size: 0.72rem; color: var(--text-muted);" id="admin-subtitle">Boshqaruv Markazi</div>
       </div>
     </div>
-    <a href="/index.html" class="btn-back-miniapp">
-      <span class="btn-back-arrow">←</span>
-      <span>Mini App</span>
-    </a>
+    <div class="admin-header-actions">
+      <button type="button" id="btn-open-fully" class="btn-open-fully" onclick="toggleOpenFully()" title="Qurilma ekraniga moslab to'liq ochish">
+        <span class="of-icon">⛶</span>
+        <span class="of-label">Open fully</span>
+      </button>
+      <a href="/index.html" class="btn-back-miniapp">
+        <span class="btn-back-arrow">←</span>
+        <span>Mini App</span>
+      </a>
+    </div>
   </header>
 
   <main>
@@ -1444,7 +1527,7 @@
         const users = await res.json();
         allUsersCache = users;
 
-        countLabel.textContent = `Jami: ${users.length} ta foydalanuvchi topildi`;
+        countLabel.textContent = `Jami: ${users.length} ta`;
         renderUsersList(users);
       } catch (err) {
         container.innerHTML = `<div style="color:var(--danger-color); padding:10px;">Xatolik: ${err.message}</div>`;
@@ -1964,13 +2047,60 @@
       }
     }
 
+    function syncAdminOpenFullyUI() {
+      const active = document.body.classList.contains("open-fully");
+      const btn = document.getElementById("btn-open-fully");
+      if (btn) {
+        btn.classList.toggle("active", active);
+        const icon = btn.querySelector(".of-icon");
+        const label = btn.querySelector(".of-label");
+        if (icon) icon.textContent = active ? "🗗" : "⛶";
+        if (label) label.textContent = active ? "Normal" : "Open fully";
+        btn.title = active ? "Oddiy ko'rinishga qaytish" : "Qurilma ekraniga moslab to'liq ochish";
+      }
+    }
+
+    window.toggleOpenFully = function() {
+      const next = !document.body.classList.contains("open-fully");
+      document.body.classList.toggle("open-fully", next);
+      localStorage.setItem("vivern_open_fully", next ? "1" : "0");
+      syncAdminOpenFullyUI();
+      const webapp = window.Telegram && window.Telegram.WebApp;
+      try {
+        if (next) {
+          if (webapp && typeof webapp.expand === "function") webapp.expand();
+          if (webapp && typeof webapp.requestFullscreen === "function") webapp.requestFullscreen();
+          else if (!(webapp && webapp.initData) && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+            document.documentElement.requestFullscreen().catch(() => {});
+          }
+        } else {
+          if (webapp && typeof webapp.exitFullscreen === "function" && webapp.isFullscreen) webapp.exitFullscreen();
+          else if (document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          }
+        }
+      } catch (e) {}
+      if (window.VivernSeasons && typeof window.VivernSeasons.resize === "function") {
+        setTimeout(() => window.VivernSeasons.resize(), 120);
+      }
+    };
+
     (function() {
       const t = localStorage.getItem("vivern_theme");
       if (t === "light") document.body.classList.add("light-theme");
+      if (localStorage.getItem("vivern_open_fully") === "1") {
+        document.body.classList.add("open-fully");
+        syncAdminOpenFullyUI();
+        const webapp = window.Telegram && window.Telegram.WebApp;
+        try { if (webapp && typeof webapp.expand === "function") webapp.expand(); } catch (e) {}
+      }
     })();
 
-    document.addEventListener("DOMContentLoaded", initAdmin);
+    document.addEventListener("DOMContentLoaded", () => {
+      syncAdminOpenFullyUI();
+      initAdmin();
+    });
   </script>
-  <script src="/static/js/seasons.js?v=20261201_v1"></script>
+  <script src="/static/js/seasons.js?v=20261201_v2"></script>
 </body>
 </html>
