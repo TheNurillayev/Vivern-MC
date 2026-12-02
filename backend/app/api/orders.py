@@ -125,6 +125,10 @@ async def init_staged_order_upload(
     user: User = Depends(get_current_user)
 ):
     """Initializes a persistent staged upload session cleanly (supports eager pre-staging on file selection)."""
+    from backend.app.core.disk_cleaner import get_disk_status, run_disk_cleanup
+    if get_disk_status().get("is_critical"):
+        await asyncio.to_thread(run_disk_cleanup, False)
+
     payload = req or OrderUploadInitRequest()
 
     draft_id = str(uuid.uuid4())

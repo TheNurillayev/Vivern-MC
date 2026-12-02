@@ -23,7 +23,7 @@ def get_disk_status():
             "total_mb": total_mb,
             "used_mb": used_mb,
             "used_pct": used_pct,
-            "is_critical": free_mb < 85 or used_pct > 90
+            "is_critical": free_mb < 110 or (used_pct > 90 and free_mb < 500)
         }
     except Exception as e:
         logger.warning(f"Error checking disk usage: {e}")
@@ -58,16 +58,15 @@ def run_disk_cleanup(force: bool = False):
         except Exception:
             pass
 
-    # 2. Clean storage/uploads
-    # Photos and host videos from past orders can be safely removed if older than 30 min (or 5 min if critical).
-    # Also prune abandoned staged upload drafts (_draft_* / _tmp_*).
+    # 2. Clean storage/uploads (protect recent active drafts/uploads < 15 min old unless force=True)
     uploads_dir = storage_path / "uploads"
     if uploads_dir.exists():
-        max_age_sec = 1800 if not is_crit else 300
+        max_draft_age = 300 if force else 900
+        max_age_sec = 600 if is_crit else 1800
         for f in uploads_dir.iterdir():
             if f.is_dir() and (f.name.startswith("_draft_") or f.name.startswith("_tmp_")):
                 try:
-                    if is_crit or (now - f.stat().st_mtime) > max_age_sec:
+                    if (now - f.stat().st_mtime) > max_draft_age:
                         shutil.rmtree(f, ignore_errors=True)
                 except Exception:
                     pass
@@ -75,38 +74,49 @@ def run_disk_cleanup(force: bool = False):
             if f.is_file() and not f.name.endswith(".gitkeep"):
                 try:
                     file_age = now - f.stat().st_mtime
-                    is_photo_or_video = ("_photo_" in f.name or "_host_video" in f.name or f.suffix.lower() in [".jpg", ".jpeg", ".png", ".mp4", ".mov"])
-                    if is_crit or file_age > max_age_sec or (is_photo_or_video and file_age > 900):
+                    if file_age > max_age_sec or (force and file_age > 300):
                         sz = f.stat().st_size
                         f.unlink()
                         freed_bytes += sz
                 except Exception:
                     pass
 
-    # 3. Clean storage/outputs (keep recent ones; prune oldest beyond last 6 only when genuinely critical or >48h old)
+    # 3. Clean storage/outputs: prune bulky .mp4 files aggressively when low on disk while keeping small .mp3 files longer
     outputs_dir = storage_path / "outputs"
     if outputs_dir.exists():
-        output_files = []
+        mp4_files = []
+        mp3_files = []
         for f in outputs_dir.iterdir():
             if f.is_file() and not f.name.endswith(".gitkeep"):
                 try:
-                    output_files.append((f, f.stat().st_mtime, f.stat().st_size))
+                    item = (f, f.stat().st_mtime, f.stat().st_size)
+                    if f.suffix.lower() == ".mp4":
+                        mp4_files.append(item)
+                    else:
+                        mp3_files.append(item)
                 except Exception:
                     pass
 
-        # Sort by mtime descending (newest first)
-        output_files.sort(key=lambda x: x[1], reverse=True)
+        mp4_files.sort(key=lambda x: x[1], reverse=True)
+        mp3_files.sort(key=lambda x: x[1], reverse=True)
 
-        for idx, (f_path, f_mtime, f_size) in enumerate(output_files):
+        # Keep at most 1 latest MP4 when tight on disk (< 120MB free or critical), up to 4 normally
+        cur_free_mb = status.get("free_mb", 999)
+        keep_mp4_count = 1 if (is_crit or cur_free_mb < 120) else 4
+        for v_idx, (f_path, f_mtime, f_size) in enumerate(mp4_files):
             file_age = now - f_mtime
-            is_video_file = f_path.suffix.lower() == ".mp4"
-            should_delete = False
-            if is_crit and idx >= 6 and (is_video_file or idx >= 14):
-                should_delete = True
-            elif file_age > (72 * 3600) and idx >= 12 and is_video_file:
-                should_delete = True
+            if v_idx >= keep_mp4_count or (file_age > (48 * 3600) and v_idx >= 2):
+                try:
+                    f_path.unlink()
+                    freed_bytes += f_size
+                    cur_free_mb += f_size / (1024 * 1024)
+                except Exception:
+                    pass
 
-            if should_delete:
+        keep_mp3_count = 10 if is_crit else 20
+        for a_idx, (f_path, f_mtime, f_size) in enumerate(mp3_files):
+            file_age = now - f_mtime
+            if (is_crit and a_idx >= keep_mp3_count) or (file_age > (168 * 3600) and a_idx >= 14):
                 try:
                     f_path.unlink()
                     freed_bytes += f_size

@@ -294,16 +294,23 @@ async def process_single_order(order_id: str):
             await session.commit()
             logger.info(f"Order {order_id} successfully completed in {order.processing_time_seconds}s!")
 
-            # Clean up intermediate uploaded photos and host video to keep disk usage low
+            # Clean up intermediate uploaded files (recording, music, photos, host video) and keep disk healthy
+            for raw_up in (order.original_recording_path, order.special_music_path, order.host_video_path):
+                if raw_up:
+                    storage_service.delete_file(raw_up)
             if order.is_video_mode and order.video_photos_json:
                 try:
                     p_list = json.loads(order.video_photos_json)
                     for p in p_list:
                         storage_service.delete_file(p)
-                    if order.host_video_path:
-                        storage_service.delete_file(order.host_video_path)
                 except Exception:
                     pass
+            try:
+                from backend.app.core.disk_cleaner import get_disk_status, run_disk_cleanup
+                if get_disk_status().get("is_critical"):
+                    await asyncio.to_thread(run_disk_cleanup, False)
+            except Exception:
+                pass
 
         except Exception as e:
             logger.exception(f"Order {order_id} failed: {e}")
