@@ -858,6 +858,360 @@
     }
   };
 
+  // Shared staged upload session & robust sequential Android/iOS stream uploader
+  const getActiveToken = () => authToken || sessionStorage.getItem("vivern_token");
+  let activeDraft = null; // { draftId, chunkSize, promise, jobs: {} }
+  const slotGen = { original_recording: 0, special_music: 0, host_video: 0 };
+
+  async function ensureDraftSession(forceNew = false) {
+    if (!forceNew && activeDraft && activeDraft.draftId) {
+      return activeDraft;
+    }
+    if (!forceNew && activeDraft && activeDraft.promise) {
+      return activeDraft.promise;
+    }
+    const state = { draftId: null, chunkSize: 1572864, promise: null, jobs: {} };
+    activeDraft = state;
+    state.promise = (async () => {
+      if (!getActiveToken()) {
+        await initAuth();
+      }
+      const attemptInit = async (reauthTried) => {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 30000);
+        let res;
+        try {
+          res = await fetch("/api/orders/uploads/init", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${getActiveToken()}`
+            },
+            body: JSON.stringify({ is_video_mode: Boolean(isVideoModeActive) }),
+            signal: ctrl.signal
+          });
+        } catch (e) {
+          clearTimeout(tid);
+          if (e && e.name === "AbortError") {
+            throw new Error("Server javob berish vaqti tugadi. Qayta urinib ko'ring.");
+          }
+          throw new Error("Server bilan aloqa uzildi. Internetni tekshirib qayta urinib ko'ring.");
+        }
+        clearTimeout(tid);
+        if (res.status === 401 && !reauthTried) {
+          await initAuth();
+          return attemptInit(true);
+        }
+        const txt = await res.text();
+        let payload = null;
+        try { payload = JSON.parse(txt); } catch (e) { payload = { detail: txt || res.statusText }; }
+        if (!res.ok) {
+          throw new Error(payload?.detail || "Yuklash sessiyasini boshlab bo'lmadi");
+        }
+        state.draftId = payload.draft_id;
+        state.chunkSize = payload.chunk_size || 1572864;
+        return state;
+      };
+      try {
+        return await attemptInit(false);
+      } catch (err) {
+        if (activeDraft === state) activeDraft = null;
+        throw err;
+      }
+    })();
+    return state.promise;
+  }
+
+  function readFileViaFileReader(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (reader.result && reader.result.byteLength > 0) {
+          resolve(reader.result);
+        } else {
+          reject(new Error("Bo'sh fayl (0 bayt)"));
+        }
+      };
+      reader.onerror = () => reject(reader.error || new Error("FileReader xatosi"));
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  async function uploadSingleChunk(draftId, fieldName, fileIndex, chunkIndex, totalChunks, isFinal, filename, chunkBlob, friendlyLabel) {
+    const maxAttempts = 4;
+    let reauthed = false;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const fd = new FormData();
+      fd.append("field_name", fieldName);
+      fd.append("file_index", String(fileIndex));
+      fd.append("chunk_index", String(chunkIndex));
+      fd.append("total_chunks", String(totalChunks));
+      fd.append("is_final", isFinal ? "true" : "false");
+      fd.append("filename", filename || "upload.bin");
+      fd.append("chunk", chunkBlob, filename || "chunk.bin");
+
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 45000);
+      try {
+        const res = await fetch(`/api/orders/uploads/${draftId}/chunk`, {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${getActiveToken()}` },
+          body: fd,
+          signal: ctrl.signal
+        });
+        clearTimeout(tid);
+
+        if (res.status === 401 && !reauthed) {
+          reauthed = true;
+          await initAuth();
+          continue;
+        }
+        if (res.status === 404) {
+          const expErr = new Error("Yuklash sessiyasi muddati tugadi.");
+          expErr.draftExpired = true;
+          throw expErr;
+        }
+
+        const txt = await res.text();
+        let data = null;
+        try { data = JSON.parse(txt); } catch (e) { data = { detail: txt || res.statusText }; }
+
+        if (res.ok) return data;
+
+        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          throw new Error(data?.detail || `Yuklashda xatolik (${res.status})`);
+        }
+      } catch (err) {
+        clearTimeout(tid);
+        if (err && err.draftExpired) throw err;
+        if (err && err.message && !["Failed to fetch", "Load failed"].includes(err.message) && err.name !== "AbortError") {
+          if (!/network|fetch|abort|timeout/i.test(err.message)) {
+            throw err;
+          }
+        }
+      }
+
+      if (attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, 700 * Math.pow(2, attempt)));
+      }
+    }
+    throw new Error(`Internet aloqasi uzildi yoki beqaror (${friendlyLabel}). Iltimos, aloqani tekshirib qayta urinib ko'ring.`);
+  }
+
+  async function uploadFileRobustToDraft(draftId, chunkSize, fieldName, fileIndex, file, friendlyLabel, isStaleFn, onChunkDone) {
+    const fileName = file.name || `${fieldName}.bin`;
+    const fileSize = Math.max(0, file.size || 0);
+    const estChunks = Math.max(1, Math.ceil(Math.max(1, fileSize) / chunkSize));
+
+    const sendBufferInChunks = async (ab) => {
+      const total = Math.max(1, Math.ceil(ab.byteLength / chunkSize));
+      let uploaded = 0;
+      for (let i = 0; i < total; i++) {
+        if (isStaleFn && isStaleFn()) return;
+        const start = i * chunkSize;
+        const end = Math.min(ab.byteLength, start + chunkSize);
+        const partBlob = new Blob([ab.slice(start, end)], { type: "application/octet-stream" });
+        await uploadSingleChunk(draftId, fieldName, fileIndex, i, total, i === total - 1, fileName, partBlob, friendlyLabel);
+        uploaded += (end - start);
+        if (onChunkDone) onChunkDone(end - start, uploaded, ab.byteLength, i + 1, total);
+      }
+    };
+
+    // Strategy 1: Sequential ReadableStream (bypasses Android random-access slice/content URI bugs)
+    let streamBytesSent = 0;
+    let streamChunkIdx = 0;
+    if (typeof file.stream === "function") {
+      try {
+        const reader = file.stream().getReader();
+        const pendingParts = [];
+        let pendingLen = 0;
+
+        const takeBytes = (n) => {
+          const out = new Uint8Array(n);
+          let offset = 0;
+          while (offset < n && pendingParts.length > 0) {
+            const head = pendingParts[0];
+            const need = n - offset;
+            if (head.byteLength <= need) {
+              out.set(head, offset);
+              offset += head.byteLength;
+              pendingParts.shift();
+            } else {
+              out.set(head.subarray(0, need), offset);
+              pendingParts[0] = head.subarray(need);
+              offset += need;
+            }
+          }
+          pendingLen -= n;
+          return out;
+        };
+
+        while (true) {
+          if (isStaleFn && isStaleFn()) {
+            try { await reader.cancel(); } catch (e) {}
+            return;
+          }
+          const { value, done } = await reader.read();
+          if (value && value.byteLength > 0) {
+            pendingParts.push(value);
+            pendingLen += value.byteLength;
+            while (pendingLen > chunkSize) {
+              if (isStaleFn && isStaleFn()) {
+                try { await reader.cancel(); } catch (e) {}
+                return;
+              }
+              const chunkBytes = takeBytes(chunkSize);
+              const dynTotal = Math.min(250, Math.max(estChunks, streamChunkIdx + 2));
+              const blob = new Blob([chunkBytes], { type: "application/octet-stream" });
+              await uploadSingleChunk(draftId, fieldName, fileIndex, streamChunkIdx, dynTotal, false, fileName, blob, friendlyLabel);
+              streamBytesSent += chunkBytes.byteLength;
+              streamChunkIdx++;
+              if (onChunkDone) onChunkDone(chunkBytes.byteLength, streamBytesSent, Math.max(fileSize, streamBytesSent + pendingLen), streamChunkIdx, dynTotal);
+            }
+          }
+          if (done) {
+            if (pendingLen > 0) {
+              const lastBytes = takeBytes(pendingLen);
+              const finalTotal = streamChunkIdx + 1;
+              const blob = new Blob([lastBytes], { type: "application/octet-stream" });
+              await uploadSingleChunk(draftId, fieldName, fileIndex, streamChunkIdx, finalTotal, true, fileName, blob, friendlyLabel);
+              streamBytesSent += lastBytes.byteLength;
+              if (onChunkDone) onChunkDone(lastBytes.byteLength, streamBytesSent, streamBytesSent, finalTotal, finalTotal);
+              return;
+            }
+            if (streamChunkIdx === 0) {
+              throw new Error("Empty stream (0 bytes)");
+            }
+            return;
+          }
+        }
+      } catch (streamErr) {
+        if (streamBytesSent > 0 || (streamErr && (streamErr.draftExpired || /Internet aloqasi|Yuklashda xatolik/i.test(streamErr.message)))) {
+          throw streamErr;
+        }
+      }
+    }
+
+    // Strategy 2: Random-access slice loop
+    if (fileSize > 0 && typeof file.slice === "function") {
+      let sliceBytesSent = 0;
+      try {
+        const total = Math.max(1, Math.ceil(fileSize / chunkSize));
+        for (let i = 0; i < total; i++) {
+          if (isStaleFn && isStaleFn()) return;
+          const start = i * chunkSize;
+          const end = Math.min(fileSize, start + chunkSize);
+          const ab = await file.slice(start, end).arrayBuffer();
+          if (!ab || ab.byteLength === 0) {
+            throw new Error("0-byte slice returned");
+          }
+          const partBlob = new Blob([ab], { type: "application/octet-stream" });
+          await uploadSingleChunk(draftId, fieldName, fileIndex, i, total, i === total - 1, fileName, partBlob, friendlyLabel);
+          sliceBytesSent += ab.byteLength;
+          if (onChunkDone) onChunkDone(ab.byteLength, sliceBytesSent, fileSize, i + 1, total);
+        }
+        return;
+      } catch (sliceErr) {
+        if (sliceBytesSent > 0 || (sliceErr && (sliceErr.draftExpired || /Internet aloqasi|Yuklashda xatolik/i.test(sliceErr.message)))) {
+          throw sliceErr;
+        }
+      }
+    }
+
+    // Strategy 3: Full FileReader fallback (<= 45 MB) for Android MediaStore URIs that forbid slice/stream
+    if (fileSize <= 45 * 1024 * 1024) {
+      try {
+        const ab = await readFileViaFileReader(file);
+        await sendBufferInChunks(ab);
+        return;
+      } catch (frErr) {
+        if (frErr && (frErr.draftExpired || /Internet aloqasi|Yuklashda xatolik/i.test(frErr.message))) {
+          throw frErr;
+        }
+      }
+    }
+
+    throw new Error(`Tanlangan "${friendlyLabel}" (${fileName}) qurilmadan o'qib bo'lmadi. Iltimos, shu faylni qaytadan tanlang.`);
+  }
+
+  function startBackgroundPrestage(fieldName, file, badgeId, friendlyLabel) {
+    const gen = ++slotGen[fieldName];
+    const badgeEl = badgeId ? document.getElementById(badgeId) : null;
+    if (badgeEl) {
+      badgeEl.style.color = "var(--accent-gold)";
+      badgeEl.textContent = "⏳ Tayyorlanmoqda...";
+    }
+
+    const job = {
+      gen,
+      file,
+      done: false,
+      failed: null,
+      bytesUploaded: 0,
+      totalBytes: file.size || 1,
+      onProgressHook: null,
+      promise: null,
+    };
+
+    const runJob = async () => {
+      try {
+        const draft = await ensureDraftSession(false);
+        if (slotGen[fieldName] !== gen) return;
+        draft.jobs[fieldName] = job;
+        await uploadFileRobustToDraft(
+          draft.draftId,
+          draft.chunkSize,
+          fieldName,
+          0,
+          file,
+          friendlyLabel,
+          () => slotGen[fieldName] !== gen,
+          (delta, doneBytes, totalBytes) => {
+            job.bytesUploaded = doneBytes;
+            job.totalBytes = Math.max(job.totalBytes, totalBytes || 1);
+            const pct = Math.min(99, Math.round((doneBytes / job.totalBytes) * 100));
+            if (badgeEl && slotGen[fieldName] === gen) {
+              badgeEl.style.color = "var(--accent-gold)";
+              badgeEl.textContent = `⏳ ${pct}%`;
+            }
+            if (typeof job.onProgressHook === "function") {
+              job.onProgressHook(delta, doneBytes, job.totalBytes);
+            }
+          }
+        );
+        if (slotGen[fieldName] === gen) {
+          job.done = true;
+          job.failed = null;
+          if (badgeEl) {
+            badgeEl.style.color = "var(--accent-emerald)";
+            badgeEl.textContent = "✓ Yuklandi";
+          }
+        }
+      } catch (err) {
+        if (err && err.draftExpired) {
+          activeDraft = null;
+        }
+        if (slotGen[fieldName] === gen) {
+          job.failed = err?.message || "Yuklab bo'lmadi";
+          if (badgeEl) {
+            badgeEl.style.color = "var(--accent-gold)";
+            badgeEl.textContent = "✓ Tanlandi";
+          }
+        }
+        throw err;
+      }
+    };
+
+    job.promise = runJob();
+    // Prevent unhandled rejection noise during quiet background pre-staging; submitAudioOrder inspects job.promise
+    job.promise.catch(() => {});
+    if (activeDraft) {
+      activeDraft.jobs[fieldName] = job;
+    }
+    return job;
+  }
+
   // Setup file listeners
   let activeOrigPreviewUrl = null;
   function setupUploadInputs() {
@@ -867,7 +1221,7 @@
 
     if (origInput) {
       origInput.addEventListener("change", (e) => {
-        const file = e.target.files[0];
+        const file = e.target.files?.[0];
         if (file) {
           if (file.size > maxAudioBytes) {
             alert("Telefon suhbati audiosi hajmi 50MB dan oshmasligi kerak!");
@@ -900,13 +1254,15 @@
               if (disp) disp.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
             };
           }
+          e.target.value = "";
+          startBackgroundPrestage("original_recording", file, "status-badge-original", "Suhbat audiosi");
         }
       });
     }
 
     if (specInput) {
       specInput.addEventListener("change", (e) => {
-        const file = e.target.files[0];
+        const file = e.target.files?.[0];
         if (file) {
           if (file.size > maxAudioBytes) {
             alert("Maxsus musiqa fayli hajmi 50MB dan oshmasligi kerak!");
@@ -916,6 +1272,8 @@
           specialFile = file;
           document.getElementById("filename-special").textContent = `${file.name} (${(file.size / (1024*1024)).toFixed(1)} MB)`;
           document.getElementById("file-info-special").classList.remove("hidden");
+          e.target.value = "";
+          startBackgroundPrestage("special_music", file, "status-badge-special", "Maxsus musiqa");
         }
       });
     }
@@ -1295,6 +1653,8 @@
       nameSpan.textContent = `${file.name} (${(file.size / (1024*1024)).toFixed(1)} MB)`;
       info.classList.remove("hidden");
     }
+    e.target.value = "";
+    startBackgroundPrestage("host_video", file, "status-badge-host-video", "Reklama videosi");
   };
 
   // Confirmation Modal controls
@@ -1369,16 +1729,6 @@
     return isNaN(val) ? null : val;
   }
 
-  async function readSliceAsBlob(file, start, end, friendlyLabel) {
-    try {
-      const slice = file.slice(start, end);
-      const ab = await slice.arrayBuffer();
-      return new Blob([ab], { type: "application/octet-stream" });
-    } catch (e) {
-      throw new Error(`Tanlangan "${friendlyLabel}" (${file.name || "fayl"}) qurilmadan o'qib bo'lmadi. Iltimos, shu faylni qaytadan tanlang.`);
-    }
-  }
-
   window.submitAudioOrder = async function () {
     if (!originalFile) {
       alert("Iltimos, telefon suhbati audiosini tanlang!");
@@ -1414,9 +1764,9 @@
     btn.disabled = true;
     btn.style.opacity = "0.5";
     progressContainer.classList.remove("hidden");
-    setProgress(2, isVideoModeActive
-      ? "Yuklash sessiyasi tayyorlanmoqda (audio, rasmlar, video)..."
-      : "Yuklash sessiyasi tayyorlanmoqda...");
+    setProgress(4, isVideoModeActive
+      ? "Fayllar (audio, rasmlar, video) tayyorlanmoqda..."
+      : "Fayllar tayyorlanmoqda...");
 
     const audioTitleInput = document.getElementById("input-audio-title")?.value?.trim();
     const wStartInput = document.getElementById("input-wishes-start")?.value;
@@ -1434,127 +1784,10 @@
       document.querySelectorAll("[id^='btn-preview-']").forEach(b => b.textContent = "▶️");
     }
 
-    const getActiveToken = () => authToken || sessionStorage.getItem("vivern_token");
-
-    const initDraftSession = async (reauthTried = false) => {
-      if (!getActiveToken()) {
-        await initAuth();
-      }
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 30000);
-      let res;
-      try {
-        res = await fetch("/api/orders/uploads/init", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${getActiveToken()}`
-          },
-          body: JSON.stringify({
-            is_video_mode: Boolean(isVideoModeActive),
-            audio_title: audioTitleInput || null,
-            host_video_position: isVideoModeActive ? hostPos : "intro",
-            custom_wishes_start_seconds: wStart,
-            custom_call_ending_seconds: wEnd,
-            custom_starter_track_id: starterTrack || null,
-            custom_wishes_track_id: wishesTrack || null,
-            custom_ending_track_id: endingTrack || null,
-          }),
-          signal: ctrl.signal
-        });
-      } catch (e) {
-        clearTimeout(tid);
-        if (e && e.name === "AbortError") {
-          throw new Error("Server javob berish vaqti tugadi. Qayta urinib ko'ring.");
-        }
-        throw new Error("Server bilan aloqa uzildi. Internetni tekshirib qayta urinib ko'ring.");
-      }
-      clearTimeout(tid);
-      if (res.status === 401 && !reauthTried) {
-        await initAuth();
-        return initDraftSession(true);
-      }
-      const txt = await res.text();
-      let payload = null;
-      try { payload = JSON.parse(txt); } catch (e) { payload = { detail: txt || res.statusText }; }
-      if (!res.ok) {
-        throw new Error(payload?.detail || "Yuklash sessiyasini boshlab bo'lmadi");
-      }
-      return payload;
-    };
-
-    const uploadSingleChunk = async (draftId, fieldName, fileIndex, chunkIndex, totalChunks, filename, chunkBlob, friendlyLabel) => {
-      const maxAttempts = 4;
-      let lastErr = null;
-      let reauthed = false;
-
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const fd = new FormData();
-        fd.append("field_name", fieldName);
-        fd.append("file_index", String(fileIndex));
-        fd.append("chunk_index", String(chunkIndex));
-        fd.append("total_chunks", String(totalChunks));
-        fd.append("filename", filename || "upload.bin");
-        fd.append("chunk", chunkBlob, filename || "chunk.bin");
-
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 45000);
-        try {
-          const res = await fetch(`/api/orders/uploads/${draftId}/chunk`, {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${getActiveToken()}`
-            },
-            body: fd,
-            signal: ctrl.signal
-          });
-          clearTimeout(tid);
-
-          if (res.status === 401 && !reauthed) {
-            reauthed = true;
-            await initAuth();
-            continue;
-          }
-
-          const txt = await res.text();
-          let data = null;
-          try { data = JSON.parse(txt); } catch (e) { data = { detail: txt || res.statusText }; }
-
-          if (res.ok) {
-            return data;
-          }
-
-          // Fail immediately on permanent client errors (validation, size, balance)
-          if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-            throw new Error(data?.detail || `Yuklashda xatolik (${res.status})`);
-          }
-          lastErr = new Error(data?.detail || `Server xatosi (${res.status})`);
-        } catch (err) {
-          clearTimeout(tid);
-          if (err && err.message && !["Failed to fetch", "Load failed"].includes(err.message) && err.name !== "AbortError" && !err.message.startsWith("Server xatosi")) {
-            // Re-throw non-transient validation errors directly
-            if (!/network|fetch|abort|timeout/i.test(err.message)) {
-              throw err;
-            }
-          }
-          lastErr = err;
-        }
-
-        if (attempt < maxAttempts - 1) {
-          const delayMs = 700 * Math.pow(2, attempt);
-          await new Promise((r) => setTimeout(r, delayMs));
-        }
-      }
-
-      throw new Error(
-        `Internet aloqasi uzildi yoki beqaror (${friendlyLabel}). Iltimos, aloqani tekshirib qayta urinib ko'ring.`
-      );
-    };
-
     try {
-      const initData = await initDraftSession();
-      const draftId = initData.draft_id;
-      const chunkSize = initData.chunk_size || 1572864;
+      const draft = await ensureDraftSession(false);
+      const draftId = draft.draftId;
+      const chunkSize = draft.chunkSize || 1572864;
 
       const photosToSend = isVideoModeActive ? selectedVideoPhotos.slice(0, 70) : [];
       const totalBytes = Math.max(
@@ -1565,81 +1798,117 @@
           ? photosToSend.reduce((acc, f) => acc + (f.size || 1), 0) + (hostVideoFile?.size || 1)
           : 0)
       );
-      let uploadedBytes = 0;
 
-      const updateUploadBar = (addedBytes, labelText) => {
-        uploadedBytes += addedBytes;
-        const pct = Math.min(94, Math.max(3, Math.round((uploadedBytes / totalBytes) * 94)));
-        setProgress(pct, `${pct}% — ${labelText}`);
+      let photosUploadedBytes = 0;
+      const computeProgressPct = () => {
+        const jOrig = draft.jobs?.original_recording;
+        const jSpec = draft.jobs?.special_music;
+        const jHost = draft.jobs?.host_video;
+        const origB = (jOrig && jOrig.file === originalFile) ? (jOrig.done ? (originalFile.size || jOrig.bytesUploaded) : jOrig.bytesUploaded) : 0;
+        const specB = (jSpec && jSpec.file === specialFile) ? (jSpec.done ? (specialFile.size || jSpec.bytesUploaded) : jSpec.bytesUploaded) : 0;
+        const hostB = (isVideoModeActive && jHost && jHost.file === hostVideoFile) ? (jHost.done ? (hostVideoFile.size || jHost.bytesUploaded) : jHost.bytesUploaded) : 0;
+        const doneSum = origB + specB + photosUploadedBytes + hostB;
+        return Math.min(94, Math.max(4, Math.round((doneSum / totalBytes) * 94)));
       };
 
-      const uploadFileInChunks = async (file, fieldName, fileIndex, friendlyLabel) => {
-        const fileSize = Math.max(1, file.size || 0);
-        const totalChunks = Math.max(1, Math.ceil(fileSize / chunkSize));
-        for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
-          const start = cIdx * chunkSize;
-          const end = Math.min(file.size, start + chunkSize);
-          const chunkBlob = await readSliceAsBlob(file, start, end, friendlyLabel);
-          const partLabel = totalChunks > 1 ? `${friendlyLabel} (${cIdx + 1}/${totalChunks})` : friendlyLabel;
-          setProgress(
-            Math.min(94, Math.max(3, Math.round((uploadedBytes / totalBytes) * 94))),
-            `${Math.round((uploadedBytes / totalBytes) * 94)}% — ${partLabel} yuklanmoqda...`
-          );
-          await uploadSingleChunk(
-            draftId,
-            fieldName,
-            fileIndex,
-            cIdx,
-            totalChunks,
-            file.name || `${fieldName}.bin`,
-            chunkBlob,
-            friendlyLabel
-          );
-          updateUploadBar(end - start, `${friendlyLabel} yuklandi`);
+      const ensureFieldStaged = async (fieldName, file, badgeId, friendlyLabel) => {
+        let job = draft.jobs?.[fieldName];
+        if (!job || job.file !== file) {
+          job = startBackgroundPrestage(fieldName, file, badgeId, friendlyLabel);
         }
+        job.onProgressHook = () => {
+          const pct = computeProgressPct();
+          setProgress(pct, `${pct}% — ${friendlyLabel} yuklanmoqda...`);
+        };
+        if (!job.done) {
+          if (job.failed) {
+            job = startBackgroundPrestage(fieldName, file, badgeId, friendlyLabel);
+            job.onProgressHook = () => {
+              const pct = computeProgressPct();
+              setProgress(pct, `${pct}% — ${friendlyLabel} yuklanmoqda...`);
+            };
+          }
+          await job.promise;
+          if (!job.done && job.failed) {
+            throw new Error(job.failed);
+          }
+        }
+        const pct = computeProgressPct();
+        setProgress(pct, `${pct}% — ${friendlyLabel} tayyor`);
       };
 
-      // 1 & 2. Audio files
-      await uploadFileInChunks(originalFile, "original_recording", 0, "Suhbat audiosi");
-      await uploadFileInChunks(specialFile, "special_music", 0, "Maxsus musiqa");
+      // 1 & 2. Audio files (await or run eager pre-staged uploads)
+      await ensureFieldStaged("original_recording", originalFile, "status-badge-original", "Suhbat audiosi");
+      await ensureFieldStaged("special_music", specialFile, "status-badge-special", "Maxsus musiqa");
 
-      // 3. Video Mode: Photos (2 concurrent small uploads) + Host promo video
+      // 3. Video Mode: Photos (2 concurrent small uploads) + Host promo video (eager pre-staged)
       if (isVideoModeActive) {
         let nextPhotoIdx = 0;
-        let finishedPhotos = 0;
         const workerCount = Math.min(2, photosToSend.length);
         const photoWorkers = Array.from({ length: workerCount }, async () => {
           while (true) {
             const idx = nextPhotoIdx++;
             if (idx >= photosToSend.length) break;
             const photo = photosToSend[idx];
-            await uploadFileInChunks(photo, "video_photo", idx, `Rasmlar (${idx + 1}/${photosToSend.length})`);
+            await uploadFileRobustToDraft(
+              draftId,
+              chunkSize,
+              "video_photo",
+              idx,
+              photo,
+              `Rasmlar (${idx + 1}/${photosToSend.length})`,
+              null,
+              (delta) => {
+                photosUploadedBytes += delta;
+                const pct = computeProgressPct();
+                setProgress(pct, `${pct}% — Rasmlar (${idx + 1}/${photosToSend.length}) yuklanmoqda...`);
+              }
+            );
           }
         });
         await Promise.all(photoWorkers);
 
         if (hostVideoFile) {
-          await uploadFileInChunks(hostVideoFile, "host_video", 0, "Reklama videosi");
+          await ensureFieldStaged("host_video", hostVideoFile, "status-badge-host-video", "Reklama videosi");
         }
       }
 
-      // 4. Finalize staged order on server
+      // 4. Finalize staged order on server with latest form metadata
       setProgress(96, "96% — Fayllar tekshirilmoqda va navbatga qo'yilmoqda...");
       const finalizeCtrl = new AbortController();
       const finalizeTid = setTimeout(() => finalizeCtrl.abort(), 90000);
       await fetchSafeJson(`/api/orders/uploads/${draftId}/finalize`, {
         method: "POST",
         headers: {
+          "Content-Type": "application/json",
           "Authorization": `Bearer ${getActiveToken()}`
         },
+        body: JSON.stringify({
+          is_video_mode: Boolean(isVideoModeActive),
+          audio_title: audioTitleInput || null,
+          host_video_position: isVideoModeActive ? hostPos : "intro",
+          custom_wishes_start_seconds: wStart,
+          custom_call_ending_seconds: wEnd,
+          custom_starter_track_id: starterTrack || null,
+          custom_wishes_track_id: wishesTrack || null,
+          custom_ending_track_id: endingTrack || null,
+        }),
         signal: finalizeCtrl.signal
       }).finally(() => clearTimeout(finalizeTid));
 
       setProgress(100, "100% — Buyurtma qabul qilindi!");
+      activeDraft = null;
 
-      // Reset inputs
+      // Reset inputs & status badges
       originalFile = null;
       specialFile = null;
+      ["status-badge-original", "status-badge-special", "status-badge-host-video"].forEach((bid) => {
+        const b = document.getElementById(bid);
+        if (b) {
+          b.style.color = "var(--accent-emerald)";
+          b.textContent = "✓ Tanlandi";
+        }
+      });
       document.getElementById("file-info-original").classList.add("hidden");
       document.getElementById("file-info-special").classList.add("hidden");
       const audioEl = document.getElementById("audio-preview-original");
@@ -1690,6 +1959,9 @@
       // Switch to orders history
       switchTab("orders");
     } catch (err) {
+      if (err && /Yuklash sessiyasi topilmadi|muddati tugadi/i.test(err.message || "")) {
+        activeDraft = null;
+      }
       const msg = (err && err.message && !/^Failed to fetch$/i.test(err.message))
         ? err.message
         : "Internet aloqasi uzildi. Iltimos, qayta urinib ko'ring.";

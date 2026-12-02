@@ -33,11 +33,11 @@ body {
 header {
   background: linear-gradient(135deg, #1e1b4b, #0f172a);
   border-bottom: 1px solid var(--border-color);
-  padding: calc(14px + var(--app-tg-top, 0px)) 16px 14px;
+  padding: calc(12px + var(--app-tg-top, 0px)) 12px 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   position: sticky;
   top: 0;
   z-index: 50;
@@ -45,13 +45,17 @@ header {
 }
 
 .header-right-spacer {
-  flex: 0 1 88px;
-  min-width: 4px;
+  flex: 0 1 36px;
+  min-width: 0;
   height: 1px;
   pointer-events: none;
 }
 
 @media (min-width: 640px) {
+  header {
+    padding: calc(14px + var(--app-tg-top, 0px)) 20px 14px;
+    gap: 10px;
+  }
   .header-right-spacer {
     flex: 0 1 160px;
   }
@@ -60,7 +64,9 @@ header {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
+  flex-shrink: 0;
+  min-width: 0;
 }
 
 .brand-icon {
@@ -125,9 +131,10 @@ header {
 }
 
 .brand-title {
-  font-size: 1.15rem;
+  font-size: 1.08rem;
   font-weight: 700;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
   background: linear-gradient(90deg, #fbbf24, #c084fc);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;

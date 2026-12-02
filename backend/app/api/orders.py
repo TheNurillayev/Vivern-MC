@@ -7,7 +7,7 @@ import tempfile
 import uuid
 from urllib.parse import quote
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, Body, status
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from pydantic import BaseModel
 from PIL import Image
@@ -121,17 +121,17 @@ def _check_user_eligibility(user: User, is_video_mode: bool):
 
 @router.post("/uploads/init")
 async def init_staged_order_upload(
-    req: OrderUploadInitRequest,
+    req: Optional[OrderUploadInitRequest] = Body(default=None),
     user: User = Depends(get_current_user)
 ):
-    """Initializes a persistent, resumable staged upload session before large transfers."""
-    _check_user_eligibility(user, bool(req.is_video_mode))
+    """Initializes a persistent staged upload session cleanly (supports eager pre-staging on file selection)."""
+    payload = req or OrderUploadInitRequest()
 
     draft_id = str(uuid.uuid4())
     draft_dir = _get_draft_dir(draft_id)
     os.makedirs(draft_dir, exist_ok=True)
 
-    meta_payload = req.model_dump()
+    meta_payload = payload.model_dump()
     meta_payload["user_id"] = user.id
     with open(os.path.join(draft_dir, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta_payload, f, ensure_ascii=False)
@@ -146,17 +146,18 @@ async def upload_staged_order_chunk(
     file_index: int = Form(0),
     chunk_index: int = Form(0),
     total_chunks: int = Form(1),
+    is_final: Optional[bool] = Form(None),
     filename: str = Form("upload.bin"),
     chunk: UploadFile = File(...),
     user: User = Depends(get_current_user)
 ):
-    """Receives a single <=1.5MB chunk idempotently directly into persistent storage."""
+    """Receives a single <=1.5MB non-empty chunk idempotently directly into persistent storage."""
     allowed_fields = {"original_recording", "special_music", "video_photo", "host_video"}
     if field_name not in allowed_fields:
         raise HTTPException(status_code=400, detail="Noto'g'ri fayl maydoni")
     if file_index < 0 or file_index >= 70:
         raise HTTPException(status_code=400, detail="Fayl indeksi chegaradan tashqarida")
-    if chunk_index < 0 or total_chunks < 1 or chunk_index >= total_chunks or total_chunks > 200:
+    if chunk_index < 0 or total_chunks < 1 or chunk_index >= total_chunks or total_chunks > 250:
         raise HTTPException(status_code=400, detail="Noto'g'ri bo'lak parametrlari")
 
     draft_dir = _get_draft_dir(draft_id)
@@ -171,10 +172,32 @@ async def upload_staged_order_chunk(
 
     part_key = f"{field_name}_{file_index:03d}" if field_name == "video_photo" else field_name
     chunk_dir = os.path.join(draft_dir, f"_parts_{part_key}")
+    manifest_path = os.path.join(draft_dir, f"manifest_{part_key}.json")
+
+    # If user re-selected this file and started chunk 0, reset previous staged file/manifest
+    if chunk_index == 0 and os.path.exists(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as mf:
+                old_m = json.load(mf)
+            if old_m.get("path") and os.path.exists(old_m["path"]):
+                os.remove(old_m["path"])
+        except Exception:
+            pass
+        try:
+            os.remove(manifest_path)
+        except Exception:
+            pass
+
     os.makedirs(chunk_dir, exist_ok=True)
     chunk_path = os.path.join(chunk_dir, f"c_{chunk_index:05d}")
 
     chunk_bytes = await asyncio.to_thread(_copy_file_sync, chunk.file, chunk_path)
+    if chunk_bytes <= 0:
+        try:
+            os.remove(chunk_path)
+        except Exception:
+            pass
+        raise HTTPException(status_code=400, detail="Bo'sh fayl bo'lagi (0 bayt) aniqlandi. Iltimos, faylni qayta tanlang.")
     if chunk_bytes > MAX_CHUNK_BYTES:
         try:
             os.remove(chunk_path)
@@ -182,9 +205,10 @@ async def upload_staged_order_chunk(
             pass
         raise HTTPException(status_code=413, detail="Bo'lak hajmi juda katta")
 
-    # Assemble once every chunk index 0..total_chunks-1 is present
+    # Assemble only once final chunk count is known (is_final is True or None with all 0..total_chunks-1 present)
+    should_check_assemble = (is_final is True) or (is_final is None)
     expected_paths = [os.path.join(chunk_dir, f"c_{i:05d}") for i in range(total_chunks)]
-    if all(os.path.exists(p) for p in expected_paths):
+    if should_check_assemble and all(os.path.exists(p) for p in expected_paths):
         safe_name = _safe_basename(filename, f"{part_key}.bin")
         ext = os.path.splitext(safe_name)[1].lower()
         if not ext:
@@ -192,23 +216,37 @@ async def upload_staged_order_chunk(
         assembled_path = os.path.join(draft_dir, f"{part_key}{ext}")
         max_allowed = MAX_VIDEO_BYTES if field_name == "host_video" else (MAX_PHOTO_BYTES if field_name == "video_photo" else MAX_AUDIO_BYTES)
         try:
-            await asyncio.to_thread(_assemble_chunks_sync, expected_paths, assembled_path, max_allowed)
+            total_written = await asyncio.to_thread(_assemble_chunks_sync, expected_paths, assembled_path, max_allowed)
+            if total_written <= 0:
+                raise ValueError("Yuklangan fayl bo'sh (0 bayt).")
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         finally:
             shutil.rmtree(chunk_dir, ignore_errors=True)
 
-        manifest_path = os.path.join(draft_dir, f"manifest_{part_key}.json")
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump({"path": assembled_path, "filename": safe_name, "field_name": field_name, "file_index": file_index}, mf)
-        return {"ok": True, "assembled": True}
+        return {"ok": True, "assembled": True, "size": total_written}
 
     return {"ok": True, "assembled": False}
+
+
+def _verify_video_readable_sync(path: str) -> bool:
+    if not os.path.exists(path) or os.path.getsize(path) <= 0:
+        return False
+    if get_media_duration(path) > 0:
+        return True
+    # Fallback for MP4/MOV clips lacking container mvhd duration header
+    import subprocess
+    from backend.app.services.video.renderer import get_ffmpeg_path
+    proc = subprocess.run([get_ffmpeg_path(), "-i", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return bool(re.search(r"Stream\s+#\d+:\d+.*Video:", proc.stderr or ""))
 
 
 @router.post("/uploads/{draft_id}/finalize", response_model=OrderCreateResponse)
 async def finalize_staged_order_upload(
     draft_id: str,
+    req: Optional[OrderUploadInitRequest] = Body(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -222,6 +260,13 @@ async def finalize_staged_order_upload(
         meta = json.load(f)
     if meta.get("user_id") != user.id:
         raise HTTPException(status_code=403, detail="Ruxsat berilmadi")
+
+    if req is not None:
+        updated = req.model_dump()
+        updated["user_id"] = user.id
+        meta.update(updated)
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
 
     def _load_manifest(part_key: str):
         mp = os.path.join(draft_dir, f"manifest_{part_key}.json")
@@ -237,7 +282,7 @@ async def finalize_staged_order_upload(
     if not spec_m or not os.path.exists(spec_m["path"]):
         raise HTTPException(status_code=400, detail="Maxsus musiqa fayli yuklanmadi")
 
-    cleanup_draft_on_exit = True
+    cleanup_draft_on_exit = False
     try:
         try:
             await asyncio.to_thread(validate_audio_file, orig_m["path"])
@@ -270,8 +315,7 @@ async def finalize_staged_order_upload(
             if not host_m or not os.path.exists(host_m["path"]) or os.path.getsize(host_m["path"]) == 0:
                 raise HTTPException(status_code=400, detail="Boshlovchi reklama videosi yuklanmadi")
 
-            hv_dur = await asyncio.to_thread(get_media_duration, host_m["path"])
-            if hv_dur <= 0:
+            if not await asyncio.to_thread(_verify_video_readable_sync, host_m["path"]):
                 raise HTTPException(status_code=400, detail="Tanlangan reklama videosi yaroqsiz yoki buzilgan.")
 
         await db.refresh(user)
@@ -330,6 +374,7 @@ async def finalize_staged_order_upload(
         db.add(order)
         await db.commit()
         await db.refresh(order)
+        cleanup_draft_on_exit = True
         return OrderCreateResponse.model_validate(order)
     except HTTPException:
         raise
