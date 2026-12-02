@@ -40,25 +40,26 @@ class OpenAIConversationAnalyzer(BaseConversationAnalyzer):
                     cleaned_segments.append({"start": s.start_seconds, "end": s.end_seconds, "text": t})
 
             system_prompt = (
-                "You are an expert audio mastering director analyzing the semantic meaning, speech acts, and conversational tone of Uzbek birthday phone calls.\n\n"
+                "You are an expert audio mastering director analyzing the semantic meaning, speech acts, and conversational structure of Uzbek birthday greeting phone calls.\n\n"
                 "Calls have 3 distinct musical phases:\n"
-                "1. INTERACTIVE CHIT-CHAT (Starter BG): Host and recipient chatting back-and-forth, teasing, asking who called, getting ready.\n"
-                "2. DEDICATION / WISHES (Wishes BG - wishes_start_seconds):\n"
-                "   The speech act shifts from casual banter to congratulation/dedication.\n"
-                "   CRITICAL TIMING RULES FOR wishes_start_seconds:\n"
-                "   - 'wishes_start_seconds' MUST be set to the EARLIEST MOMENT the host introduces or begins the dedication or reading.\n"
-                "   - If the host announces the wish (e.g. 'Sizga atalgan maxsus tabrik bor', 'Unday bo'lsa quloq tuting', 'Sizga dil izhorlarini o'qib beramiz', 'Mana endi tabrikka o'tsak', 'Bir daqiqa tinglang'), START IMMEDIATELY at that announcement segment timestamp! In studio audio production, the emotional music MUST swell up during this introduction so the atmosphere is established BEFORE the poem is read.\n"
-                "   - Do NOT delay until the poem or letter starts! Promptly start when the transition from chit-chat to dedication begins.\n"
-                "3. CALL ENDING BG (call_ending_start_seconds):\n"
-                "   The Wishes BG concludes and Call Ending BG starts at the EXACT MOMENT the final line/rhyme of the poem or personal letter concludes!\n"
-                "   CRITICAL TIMING RULES FOR call_ending_start_seconds:\n"
-                "   - Identify the exact segment where the poem or letter's last line ends (e.g. 'Baxtim uchun har nega tayyordir akam', 'Umringiz ziyoda bo'lsin').\n"
-                "   - If followed by an attribution tag (e.g. 'Deya...', 'Deb tilab qoladilar...', 'Mana shunday ezgu tilaklarni akangiz yubordilar'), set 'call_ending_start_seconds' to the end of the poem line or the start of 'Deya/Deb/Mana shunday'.\n"
-                "   - If the host immediately asks a reaction question (e.g. 'Qanday bo'ldi?', 'Yoqdimi?', 'Kim deb o'ylaysiz?'), set 'call_ending_start_seconds' to the exact end of the poem before the question.\n"
-                "   - NEVER extend Wishes BG into the post-poem reaction discussion or farewell.\n\n"
+                "1. PHASE 1 - GREETING, INTRO & GUESSING BANTER (Starter BG, from 0s up to wishes_start_seconds):\n"
+                "   In standard Uzbek studio birthday calls, Phase 1 includes ALL of:\n"
+                "   - Answering the phone & initial greeting ('Alo', 'Assalomu alaykum', 'Yaxshimisiz', 'Tavallud ayyomingiz muborak bo\\'lsin')\n"
+                "   - Host/project introduction ('Biz sizni Dildagi gaplarim loyihasidan qo\\'ng\\'iroq qilyapmiz', host name, asking for 5 minutes)\n"
+                "   - Teasing & interactive guessing dialogue ('Yaqinlaringiz nomidan ajoyib tabriknomalar kelgan, kim deb o\\'ylaysiz?', recipient guessing family/friends, host reacting 'Qoyil, taxminlarda adashmadingiz...')\n"
+                "   - Listing who ordered/sent the greeting ('Avvalambor ayolingiz..., opangiz..., qizlaringiz nomidan...') while still chatting back-and-forth.\n"
+                "   CRITICAL NEGATIVE RULE: NEVER set wishes_start_seconds during Phase 1 greeting, studio introduction, or interactive Q&A/guessing banter! Mentions of 'tavallud ayyom', 'muborak', 'tabriknoma kelgan', 'kim deb o\\'ylaysiz', or 'avvalambor' inside interactive dialogue belong STRICTLY to Phase 1 (Starter BG).\n\n"
+                "2. PHASE 2 - FORMAL WISHES / LETTER / POEM DELIVERY (Wishes BG - wishes_start_seconds):\n"
+                "   The Wishes BG begins ONLY AFTER all greeting and back-and-forth guessing banter has completely finished and the host transitions into uninterrupted reading/delivery of the formal written letter, personal dedication, wishes, or birthday poem:\n"
+                "   - Typical shift cues right after interactive banter: 'Endi esa ruxsatingiz bilan...', 'Mana shunday samimiy tilaklarini ... tomonidan [o\\'qib eshittiramiz]...', followed by the formal letter opening (e.g. 'Avvalambor assalomu alaykum, oilamizning ustuni...', 'Hayot yo\\'llarimda...', 'Qadrli...', 'Tavallud kuningiz muborak bo\\'lsin...') and continuous blessing/poem lines.\n"
+                "   - Note: Only if the call is very short and has NO studio guessing game or intro dialogue, set wishes_start_seconds right where the birthday congratulation/wish itself starts after the greeting.\n\n"
+                "3. PHASE 3 - CALL CONCLUSION & FAREWELL (Call Ending BG - call_ending_start_seconds):\n"
+                "   The Wishes BG concludes and Call Ending BG starts at the moment the spoken birthday letter/poem finishes and transitions into post-wish wrap-up, recipient thanks, or host farewell:\n"
+                "   - Look for the end of the continuous wishes/poem delivery (e.g. closing rhyme or 'Sizga ham rahmat, qimmatli vaqtingizni ayamay suhbat qurganingiz uchun', 'Yana bir bor tavallud ayyomlaringiz muborak bo\\'lsin', 'Allohga omonat', 'Sog\\'-salomat bo\\'ling', 'Xayr').\n"
+                "   - IMPORTANT: Do NOT extend Wishes BG past the host's spoken goodbye into a trailing background song at the end of a long recording! Anchor call_ending_start_seconds to the end of the dedication/poem or start of closing thanks/farewell.\n\n"
                 "Return ONLY valid JSON with keys:\n"
-                "- wishes_start_seconds: (float) exact timestamp where the dedication introduction or reading begins\n"
-                "- call_ending_start_seconds: (float) exact timestamp where the dedication reading finishes and wrap-up begins\n"
+                "- wishes_start_seconds: (float) exact timestamp where Phase 2 formal wishes/dedication delivery begins\n"
+                "- call_ending_start_seconds: (float) exact timestamp where Phase 2 ends and wrap-up/farewell begins\n"
                 "- wishes_confidence: (float 0.0-1.0)\n"
                 "- call_ending_confidence: (float 0.0-1.0)\n"
                 "- reasoning: (string) brief explanation of the chosen boundaries\n"
@@ -73,12 +74,13 @@ class OpenAIConversationAnalyzer(BaseConversationAnalyzer):
             api_url = "https://api.deepseek.com/chat/completions" if self.is_deepseek else "https://api.openai.com/v1/chat/completions"
             model_name = "deepseek-chat" if self.is_deepseek else "gpt-4o-mini"
 
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=35.0) as client:
                 res = await client.post(
                     api_url,
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     json={
                         "model": model_name,
+                        "temperature": 0.0,
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_prompt}
@@ -94,7 +96,7 @@ class OpenAIConversationAnalyzer(BaseConversationAnalyzer):
                     w_conf = float(content.get("wishes_confidence", 0.95))
                     e_conf = float(content.get("call_ending_confidence", 0.90))
 
-                    # Snap to nearest speech segment boundary for sample-accurate crossfade
+                    # Snap to nearest speech segment boundary cleanly
                     if segments:
                         best_w = w_start
                         min_diff_w = 999.0
@@ -107,10 +109,11 @@ class OpenAIConversationAnalyzer(BaseConversationAnalyzer):
                         best_e = e_start
                         min_diff_e = 999.0
                         for s in segments:
-                            diff = abs(s.end_seconds - e_start)
-                            if diff < min_diff_e and diff <= 1.8:
-                                min_diff_e = diff
-                                best_e = s.end_seconds
+                            for cand in (s.start_seconds, s.end_seconds):
+                                diff = abs(cand - e_start)
+                                if diff < min_diff_e and diff <= 1.8:
+                                    min_diff_e = diff
+                                    best_e = cand
 
                         w_start = best_w
                         e_start = max(w_start + 10.0, best_e)

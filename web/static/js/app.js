@@ -2197,7 +2197,7 @@
                 ` : ''}
                 <audio controls preload="metadata" src="${streamAudioUrl}" style="width:100%; height:36px;"></audio>
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; margin-bottom: 4px;">
-                  <span style="font-size: 0.75rem; color: ${o.delivered_to_telegram ? 'var(--accent-emerald)' : 'var(--accent-gold)'};">
+                  <span style="font-size: 0.75rem; color: var(--accent-emerald);">
                     ${o.delivered_to_telegram ? '✓ Telegram botingizga ham yuborildi' : (o.is_video_mode ? '📲 Mini App orqali videoni yuklab oling' : '✓ Tayyorlandi')}
                   </span>
                   <span class="badge-tag" style="background:var(--accent-emerald); font-size:0.75rem; font-weight:600; padding:2px 8px; border-radius:8px;">

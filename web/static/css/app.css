@@ -33,14 +33,28 @@ body {
 header {
   background: linear-gradient(135deg, #1e1b4b, #0f172a);
   border-bottom: 1px solid var(--border-color);
-  padding: calc(14px + var(--app-tg-top, 0px)) 20px 14px;
+  padding: calc(14px + var(--app-tg-top, 0px)) 16px 14px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   position: sticky;
   top: 0;
   z-index: 50;
   transition: padding-top 0.18s ease;
+}
+
+.header-right-spacer {
+  flex: 0 1 88px;
+  min-width: 4px;
+  height: 1px;
+  pointer-events: none;
+}
+
+@media (min-width: 640px) {
+  .header-right-spacer {
+    flex: 0 1 160px;
+  }
 }
 
 .brand {
@@ -888,6 +902,7 @@ body.light-theme .video-mode-toggle.active .vm-switch-knob {
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
+  margin: 0 auto;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.16);

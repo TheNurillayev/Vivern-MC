@@ -1,25 +1,24 @@
 import logging
 from typing import List, Dict, Any
 from backend.app.services.speech.base import SpeechSegment
+from backend.app.services.speech.gladia_adapter import normalize_uzbek_text
 from backend.app.services.analysis.base import BaseConversationAnalyzer, StageAnalysisResult
 
 logger = logging.getLogger(__name__)
 
 PRIMARY_WISHES_MARKERS = [
-    "avvalambor", "avvalam bor", "ruxsatingiz bilan", "dil izhor", 
-    "nomadan yetib", "o'qib eshittir", "oqib eshittir", "tabriknoma",
-    "tinglang", "quloq tuting", "eshiting", "maktub", "yuragimning",
-    "sizga atalgan", "siz uchun maxsus", "dildan chiqqan", "chin dildan",
-    "tilaklarimizni", "tilaklarimni", "sherimiz", "she'rimiz",
-    "tabrik bor", "dil izhori", "tilaklarimiz bor", "she'r bor",
-    "maktub bor", "tabrikka o'tsak", "tabrik so'zlari", "ezgu tilak",
-    "qutlaymiz", "chin ko'ngildan", "tabriklaymiz", "tabriklayman",
-    "quloq soling", "sizni tabriklab", "bir daqiqa tinglang"
+    "ruxsatingiz bilan", "ruqsatingiz bilan", "ruxsat ing", "ruqsat ing",
+    "endi esa", "endi isa", "dil izhorlarini",
+    "o'qib eshittir", "oqib eshittir", "o'qib beramiz", "oqib beramiz",
+    "quloq tuting", "quloq soling", "bir daqiqa tinglang",
+    "siz uchun maxsus", "dildan chiqqan", "tilaklarimizni", "tilaklarimni",
+    "she'rimizni", "sherimizni", "tabrikka o'tsak", "tabrik so'zlari",
+    "tilaklarini", "tilegilarini", "maktubini"
 ]
 
 GENERAL_WISHES_KEYWORDS = [
-    "tug'ilgan kun", "muborak", "tabriklay", "qutlay", "tilayman", 
-    "tilaymiz", "yosh", "baxt", "omad", "umr", "tavallud", "sog'lik",
+    "tug'ilgan kun", "muborak", "tabriklay", "qutlay", "tilayman",
+    "tilaymiz", "baxt", "omad", "umr", "tavallud", "sog'lik",
     "salomatlik", "cheksiz mehr", "nurli kunlar", "tavallud ayyomingiz"
 ]
 
@@ -70,14 +69,19 @@ class HeuristicConversationAnalyzer(BaseConversationAnalyzer):
         wishes_idx = None
         ending_idx = None
 
-        # Introductory banter in birthday calls usually lasts at least 8-20s
-        min_wishes_time = 8.0 if total_duration > 40.0 else 2.0
+        # Introductory banter in real birthday calls (>120s) lasts well past greetings & guessing
+        if total_duration > 120.0:
+            min_wishes_time = max(45.0, round(total_duration * 0.16, 1))
+        elif total_duration > 40.0:
+            min_wishes_time = 12.0
+        else:
+            min_wishes_time = 2.0
 
         # Phase 1: Search for primary wish markers after introductory banter
         for i, seg in enumerate(segments):
             if seg.start_seconds < min_wishes_time:
                 continue
-            text_lower = seg.text.lower()
+            text_lower = normalize_uzbek_text(seg.text).lower()
             if any(k in text_lower for k in PRIMARY_WISHES_MARKERS):
                 wishes_idx = i
                 break
@@ -87,15 +91,15 @@ class HeuristicConversationAnalyzer(BaseConversationAnalyzer):
             for i, seg in enumerate(segments):
                 if seg.start_seconds < min_wishes_time:
                     continue
-                text_lower = seg.text.lower()
+                text_lower = normalize_uzbek_text(seg.text).lower()
                 if any(k in text_lower for k in GENERAL_WISHES_KEYWORDS):
                     wishes_idx = i
                     break
 
-        # Phase 3: Fallback for very short recordings
-        if wishes_idx is None:
+        # Phase 3: Fallback only for short calls (< 60s)
+        if wishes_idx is None and total_duration <= 60.0:
             for i, seg in enumerate(segments):
-                text_lower = seg.text.lower()
+                text_lower = normalize_uzbek_text(seg.text).lower()
                 if any(k in text_lower for k in PRIMARY_WISHES_MARKERS + GENERAL_WISHES_KEYWORDS):
                     wishes_idx = i
                     break
@@ -113,7 +117,7 @@ class HeuristicConversationAnalyzer(BaseConversationAnalyzer):
             for i in range(wishes_idx + 1, len(segments)):
                 if segments[i].start_seconds < min_ending_time:
                     continue
-                text_lower = segments[i].text.lower()
+                text_lower = normalize_uzbek_text(segments[i].text).lower()
                 if any(k in text_lower for k in ENDING_POEM_MARKERS):
                     ending_idx = i
                     break
@@ -123,7 +127,7 @@ class HeuristicConversationAnalyzer(BaseConversationAnalyzer):
             for i in range(wishes_idx + 1, len(segments)):
                 if segments[i].start_seconds < min_ending_time:
                     continue
-                text_lower = segments[i].text.lower()
+                text_lower = normalize_uzbek_text(segments[i].text).lower()
                 if any(k in text_lower for k in ENDING_FAREWELL_KEYWORDS):
                     ending_idx = i
                     break
