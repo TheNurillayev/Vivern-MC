@@ -64,6 +64,20 @@ class LocalStorageService:
     def file_exists(self, path: str) -> bool:
         return os.path.exists(path)
 
+    def resolve_output_path(self, raw_path: Optional[str]) -> Optional[str]:
+        """Resolves generated audio/video output path cleanly across mounts."""
+        if not raw_path or not str(raw_path).strip():
+            return None
+        if os.path.exists(raw_path) and os.path.getsize(raw_path) > 0:
+            return raw_path
+        filename = os.path.basename(str(raw_path).replace("\\", "/"))
+        if not filename:
+            return None
+        cand = self.outputs_dir / filename
+        if cand.exists() and cand.stat().st_size > 0:
+            return str(cand)
+        return None
+
     def resolve_asset_path(self, raw_path: Optional[str]) -> Optional[str]:
         """
         Cross-platform resolver for media paths stored in DB (handles Windows <-> Linux

@@ -1,3 +1,4 @@
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 from backend.app.core.config import settings
@@ -5,12 +6,26 @@ from backend.app.core.config import settings
 class Base(DeclarativeBase):
     pass
 
+_is_sqlite = settings.resolved_database_url.startswith("sqlite")
 engine = create_async_engine(
     settings.resolved_database_url,
     echo=False,
     future=True,
-    connect_args={"check_same_thread": False} if settings.resolved_database_url.startswith("sqlite") else {}
+    connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {}
 )
+
+if _is_sqlite:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _configure_sqlite_connection(dbapi_conn, _connection_record):
+        cur = dbapi_conn.cursor()
+        try:
+            cur.execute("PRAGMA busy_timeout=30000;")
+            cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA synchronous=NORMAL;")
+            cur.execute("PRAGMA foreign_keys=ON;")
+            cur.execute("PRAGMA temp_store=MEMORY;")
+        finally:
+            cur.close()
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
@@ -96,14 +111,38 @@ async def init_db():
         except Exception:
             pass
 
-        # Unstick any pending orders that were waiting in payment_required
+        # Unstick any pending orders that were waiting in payment_required or interrupted mid-render
         try:
             await conn.execute(text("UPDATE orders SET status = 'queued' WHERE status = 'payment_required'"))
             await conn.execute(text("UPDATE orders SET is_deleted_by_user = 0 WHERE is_deleted_by_user IS NULL"))
             await conn.execute(text("UPDATE users SET is_pinned = 0 WHERE is_pinned IS NULL"))
             await conn.execute(text("UPDATE users SET seasonal_effects_enabled = 1 WHERE seasonal_effects_enabled IS NULL"))
-        except Exception:
-            pass
+            await conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_orders_user_history "
+                "ON orders (user_id, is_deleted_by_user, is_video_mode, status)"
+            ))
+            if _is_sqlite:
+                qc_res = await conn.execute(text("PRAGMA quick_check"))
+                qc_val = qc_res.scalar()
+                if qc_val != "ok":
+                    logger.error(f"SQLite integrity check warning: {qc_val}")
+                else:
+                    logger.info("SQLite PRAGMA quick_check: ok")
+
+                # Recover orders interrupted mid-processing before restart if input still exists
+                import os
+                stuck_res = await conn.execute(
+                    text("SELECT id, original_recording_path FROM orders WHERE status IN ('transcribing', 'analysing', 'rendering')")
+                )
+                for oid, rec_path in stuck_res.fetchall():
+                    if rec_path and os.path.exists(rec_path):
+                        await conn.execute(
+                            text("UPDATE orders SET status = 'queued', error_message = '' WHERE id = :oid"),
+                            {"oid": oid}
+                        )
+                        logger.warning(f"Re-queued interrupted order {oid} after server restart.")
+        except Exception as rec_err:
+            logger.warning(f"Startup DB reconciliation notice: {rec_err}")
     await seed_default_library_assets()
     await seed_default_app_settings()
 

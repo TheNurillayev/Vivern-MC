@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>Vivern MC - Audio Production</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=20261202_v3">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261202_v4">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -314,6 +314,12 @@
           <span style="color: var(--text-muted);">Xizmat narxi:</span>
           <span id="order-price-label" style="font-weight: 700; color: var(--accent-gold); font-size: 1.1rem;">Bepul (Sinov)</span>
         </div>
+        <div id="history-limit-warning" class="hidden" style="margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); font-size: 0.8rem; line-height: 1.45; color: #fca5a5;">
+          <div id="history-limit-warning-text" style="margin-bottom: 8px;"></div>
+          <button type="button" onclick="switchTab('orders')" class="btn" style="width: 100%; padding: 7px 10px; font-size: 0.78rem; border-radius: 8px; background: rgba(239, 68, 68, 0.25); border: 1px solid rgba(239, 68, 68, 0.5); color: #fff; font-weight: 600; cursor: pointer;">
+            📋 Tarix bo'limiga o'tish
+          </button>
+        </div>
         <button id="btn-submit-order" class="btn btn-primary" onclick="openConfirmModal()">
           🚀 Professional Audio Tayyorlash
         </button>
@@ -331,8 +337,17 @@
 
     <!-- Page: Orders History -->
     <div id="page-orders" class="tab-content hidden">
-      <div class="card-title" style="margin-bottom: 14px;">
-        <span>📋</span> Mening Buyurtmalarim
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+        <div class="card-title" style="margin-bottom: 0;">
+          <span>📋</span> Mening Buyurtmalarim
+        </div>
+        <div class="history-limit-pills">
+          <span id="orders-limit-audio-badge" class="limit-pill">🎵 Audio: 0/10</span>
+          <span id="orders-limit-video-badge" class="limit-pill">🎬 Video: 0/5</span>
+        </div>
+      </div>
+      <div id="orders-limit-caption" style="font-size: 0.74rem; color: var(--text-muted); margin-bottom: 12px;">
+        ℹ️ Saqlash limiti: ko'pi bilan 10 ta audio va 5 ta video tabrik.
       </div>
       <div id="orders-list">
         <div style="text-align:center; padding: 30px; color: var(--text-muted);">
@@ -969,7 +984,7 @@
     </a>
   </nav>
 
-  <script src="/static/js/seasons.js?v=20261202_v3"></script>
-  <script src="/static/js/app.js?v=20261202_v3"></script>
+  <script src="/static/js/seasons.js?v=20261202_v4"></script>
+  <script src="/static/js/app.js?v=20261202_v4"></script>
 </body>
 </html>

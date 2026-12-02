@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, StreamingResponse, Response
 from pydantic import BaseModel
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 from backend.app.core.database import get_db
 from backend.app.core.config import settings
 from backend.app.api.auth import get_current_user
@@ -30,6 +30,8 @@ MAX_CHUNK_BYTES = 3 * 1024 * 1024
 MAX_AUDIO_BYTES = 50 * 1024 * 1024
 MAX_VIDEO_BYTES = 100 * 1024 * 1024
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
+MAX_HISTORY_AUDIO_ORDERS = 10
+MAX_HISTORY_VIDEO_ORDERS = 5
 
 
 class OrderUploadInitRequest(BaseModel):
@@ -41,6 +43,48 @@ class OrderUploadInitRequest(BaseModel):
     custom_starter_track_id: Optional[str] = None
     custom_wishes_track_id: Optional[str] = None
     custom_ending_track_id: Optional[str] = None
+    photo_slots: Optional[List[int]] = None
+
+
+async def get_user_active_history_counts(user_id: int, db: AsyncSession) -> tuple[int, int]:
+    """Counts active (non-deleted, non-failed/cancelled) Audio and Video orders in user's History."""
+    res = await db.execute(
+        select(Order.is_video_mode, func.count(Order.id))
+        .where(
+            Order.user_id == user_id,
+            (Order.is_deleted_by_user == False) | (Order.is_deleted_by_user.is_(None)),
+            Order.status.notin_(["failed", "cancelled"]),
+        )
+        .group_by(Order.is_video_mode)
+    )
+    audio_cnt = 0
+    video_cnt = 0
+    for is_vid, cnt in res.all():
+        if is_vid:
+            video_cnt += int(cnt or 0)
+        else:
+            audio_cnt += int(cnt or 0)
+    return audio_cnt, video_cnt
+
+
+async def _enforce_history_limit(user_id: int, is_video_mode: bool, db: AsyncSession) -> None:
+    audio_cnt, video_cnt = await get_user_active_history_counts(user_id, db)
+    if is_video_mode and video_cnt >= MAX_HISTORY_VIDEO_ORDERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Buyurtmalar tarixida ko'pi bilan {MAX_HISTORY_VIDEO_ORDERS} ta video tabrik saqlash mumkin "
+                f"({video_cnt}/{MAX_HISTORY_VIDEO_ORDERS}). Yangi video tabrik yaratish uchun avval 'Tarix' bo'limidan birortasini o'chiring."
+            ),
+        )
+    if (not is_video_mode) and audio_cnt >= MAX_HISTORY_AUDIO_ORDERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Buyurtmalar tarixida ko'pi bilan {MAX_HISTORY_AUDIO_ORDERS} ta audio tabrik saqlash mumkin "
+                f"({audio_cnt}/{MAX_HISTORY_AUDIO_ORDERS}). Yangi audio tabrik yaratish uchun avval 'Tarix' bo'limidan birortasini o'chiring."
+            ),
+        )
 
 
 def _get_draft_dir(draft_id: str) -> str:
@@ -122,14 +166,33 @@ def _check_user_eligibility(user: User, is_video_mode: bool):
 @router.post("/uploads/init")
 async def init_staged_order_upload(
     req: Optional[OrderUploadInitRequest] = Body(default=None),
-    user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
 ):
     """Initializes a persistent staged upload session cleanly (supports eager pre-staging on file selection)."""
+    payload = req or OrderUploadInitRequest()
+
+    audio_cnt, video_cnt = await get_user_active_history_counts(user.id, db)
+    if payload.is_video_mode and video_cnt >= MAX_HISTORY_VIDEO_ORDERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Buyurtmalar tarixida ko'pi bilan {MAX_HISTORY_VIDEO_ORDERS} ta video tabrik saqlash mumkin "
+                f"({video_cnt}/{MAX_HISTORY_VIDEO_ORDERS}). Yangi video tabrik yaratish uchun avval 'Tarix' bo'limidan birortasini o'chiring."
+            ),
+        )
+    if audio_cnt >= MAX_HISTORY_AUDIO_ORDERS and video_cnt >= MAX_HISTORY_VIDEO_ORDERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Buyurtmalar tarixi to'lgan ({audio_cnt}/{MAX_HISTORY_AUDIO_ORDERS} audio va "
+                f"{video_cnt}/{MAX_HISTORY_VIDEO_ORDERS} video). Yangi buyurtma berish uchun avval 'Tarix' bo'limidan birortasini o'chiring."
+            ),
+        )
+
     from backend.app.core.disk_cleaner import get_disk_status, run_disk_cleanup
     if get_disk_status().get("is_critical"):
         await asyncio.to_thread(run_disk_cleanup, False)
-
-    payload = req or OrderUploadInitRequest()
 
     draft_id = str(uuid.uuid4())
     draft_dir = _get_draft_dir(draft_id)
@@ -286,6 +349,9 @@ async def finalize_staged_order_upload(
     if not spec_m or not os.path.exists(spec_m["path"]):
         raise HTTPException(status_code=400, detail="Maxsus musiqa fayli yuklanmadi")
 
+    is_video_mode = bool(meta.get("is_video_mode", False))
+    await _enforce_history_limit(user.id, is_video_mode, db)
+
     cleanup_draft_on_exit = False
     try:
         try:
@@ -298,12 +364,26 @@ async def finalize_staged_order_upload(
         except AudioValidationError as e:
             raise HTTPException(status_code=400, detail=f"Maxsus musiqa audiosi yaroqsiz: {str(e)}")
 
-        is_video_mode = bool(meta.get("is_video_mode", False))
         photo_manifests = []
         host_m = None
 
         if is_video_mode:
-            for idx in range(70):
+            raw_slots = meta.get("photo_slots")
+            slot_order = []
+            if isinstance(raw_slots, list) and len(raw_slots) > 0:
+                seen_slots = set()
+                for s in raw_slots:
+                    try:
+                        si = int(s)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= si < 70 and si not in seen_slots:
+                        seen_slots.add(si)
+                        slot_order.append(si)
+            if not slot_order:
+                slot_order = list(range(70))
+
+            for idx in slot_order:
                 pm = _load_manifest(f"video_photo_{idx:03d}")
                 if pm and os.path.exists(pm["path"]):
                     if await asyncio.to_thread(_verify_image_sync, pm["path"]):
@@ -409,6 +489,8 @@ async def create_order(
             status_code=400,
             detail="Ikkala fayl ham talab qilinadi: Telefon suhbati va Maxsus musiqa."
         )
+
+    await _enforce_history_limit(user.id, bool(is_video_mode), db)
 
     order_id = str(uuid.uuid4())
     staging_dir = str(storage_service.uploads_dir / f"_tmp_{order_id}")
@@ -610,8 +692,8 @@ def _media_range_response(
 
 def _to_order_detail(o: Order) -> OrderDetailResponse:
     dto = OrderDetailResponse.model_validate(o)
-    dto.has_video = bool(o.output_video_path and os.path.exists(o.output_video_path) and os.path.getsize(o.output_video_path) > 0)
-    dto.has_audio = bool(o.output_audio_path and os.path.exists(o.output_audio_path) and os.path.getsize(o.output_audio_path) > 0)
+    dto.has_video = bool(storage_service.resolve_output_path(o.output_video_path))
+    dto.has_audio = bool(storage_service.resolve_output_path(o.output_audio_path))
     return dto
 
 
@@ -696,10 +778,11 @@ async def stream_output_audio(
 ):
     res = await db.execute(select(Order).where(Order.id == order_id))
     order = res.scalar_one_or_none()
-    if not order or not order.output_audio_path or not os.path.exists(order.output_audio_path):
+    audio_path = storage_service.resolve_output_path(order.output_audio_path) if order else None
+    if not audio_path:
         raise HTTPException(status_code=404, detail="Audio fayl hali tayyor emas yoki topilmadi")
     filename = _build_safe_filename(order, "mp3", "Vivern_MC")
-    return _media_range_response(order.output_audio_path, "audio/mpeg", filename, inline=True, request=request)
+    return _media_range_response(audio_path, "audio/mpeg", filename, inline=True, request=request)
 
 @router.api_route("/{order_id}/download", methods=["GET", "HEAD"])
 async def download_output_audio(
@@ -710,14 +793,15 @@ async def download_output_audio(
 ):
     res = await db.execute(select(Order).where(Order.id == order_id))
     order = res.scalar_one_or_none()
-    if not order or not order.output_audio_path or not os.path.exists(order.output_audio_path):
+    audio_path = storage_service.resolve_output_path(order.output_audio_path) if order else None
+    if not audio_path:
         raise HTTPException(status_code=404, detail="Audio fayl hali tayyor emas yoki serverdan o'chirilgan")
 
     filename = _build_safe_filename(order, "mp3", "Vivern_MC")
     if request.method == "HEAD":
-        file_size = os.path.getsize(order.output_audio_path)
+        file_size = os.path.getsize(audio_path)
         return Response(status_code=200, headers={"Content-Length": str(file_size), "Accept-Ranges": "bytes"})
-    return _media_range_response(order.output_audio_path, "audio/mpeg", filename, inline=False, request=request)
+    return _media_range_response(audio_path, "audio/mpeg", filename, inline=False, request=request)
 
 @router.get("/{order_id}/stream-video")
 async def stream_output_video(
@@ -728,10 +812,11 @@ async def stream_output_video(
 ):
     res = await db.execute(select(Order).where(Order.id == order_id))
     order = res.scalar_one_or_none()
-    if not order or not order.output_video_path or not os.path.exists(order.output_video_path):
+    video_path = storage_service.resolve_output_path(order.output_video_path) if order else None
+    if not video_path:
         raise HTTPException(status_code=404, detail="Video fayl hali tayyor emas yoki topilmadi")
     filename = _build_safe_filename(order, "mp4", "Vivern_MC_Video")
-    return _media_range_response(order.output_video_path, "video/mp4", filename, inline=True, request=request)
+    return _media_range_response(video_path, "video/mp4", filename, inline=True, request=request)
 
 @router.api_route("/{order_id}/download-video", methods=["GET", "HEAD"])
 async def download_output_video(
@@ -742,14 +827,15 @@ async def download_output_video(
 ):
     res = await db.execute(select(Order).where(Order.id == order_id))
     order = res.scalar_one_or_none()
-    if not order or not order.output_video_path or not os.path.exists(order.output_video_path):
+    video_path = storage_service.resolve_output_path(order.output_video_path) if order else None
+    if not video_path:
         raise HTTPException(status_code=404, detail="Video fayl hali tayyor emas yoki serverdan o'chirilgan")
 
     filename = _build_safe_filename(order, "mp4", "Vivern_MC_Video")
     if request.method == "HEAD":
-        file_size = os.path.getsize(order.output_video_path)
+        file_size = os.path.getsize(video_path)
         return Response(status_code=200, headers={"Content-Length": str(file_size), "Accept-Ranges": "bytes"})
-    return _media_range_response(order.output_video_path, "video/mp4", filename, inline=False, request=request)
+    return _media_range_response(video_path, "video/mp4", filename, inline=False, request=request)
 
 @router.delete("/{order_id}")
 async def delete_order(
@@ -770,7 +856,9 @@ async def delete_order(
         order.original_recording_path,
         order.special_music_path,
         order.output_audio_path,
+        storage_service.resolve_output_path(order.output_audio_path),
         order.output_video_path,
+        storage_service.resolve_output_path(order.output_video_path),
         order.host_video_path
     ]
     import json

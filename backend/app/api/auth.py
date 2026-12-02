@@ -100,6 +100,13 @@ async def _build_user_info(user: User, db: AsyncSession) -> UserInfo:
     )
     completed_cnt = cnt_res.scalar() or 0
 
+    from backend.app.api.orders import (
+        get_user_active_history_counts,
+        MAX_HISTORY_AUDIO_ORDERS,
+        MAX_HISTORY_VIDEO_ORDERS,
+    )
+    active_audio_cnt, active_video_cnt = await get_user_active_history_counts(user.id, db)
+
     return UserInfo(
         id=user.id,
         first_name=user.first_name,
@@ -114,6 +121,10 @@ async def _build_user_info(user: User, db: AsyncSession) -> UserInfo:
         is_pinned=bool(getattr(user, "is_pinned", False)),
         seasonal_effects_enabled=True if getattr(user, "seasonal_effects_enabled", None) is None else bool(user.seasonal_effects_enabled),
         completed_orders_count=completed_cnt,
+        active_audio_orders_count=active_audio_cnt,
+        active_video_orders_count=active_video_cnt,
+        max_audio_orders=MAX_HISTORY_AUDIO_ORDERS,
+        max_video_orders=MAX_HISTORY_VIDEO_ORDERS,
         is_admin=user.is_admin,
         avatar_url=avatar_url
     )

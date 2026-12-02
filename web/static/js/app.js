@@ -196,6 +196,60 @@
     if (accTotalOrders && typeof currentUser.completed_orders_count === "number") {
       accTotalOrders.textContent = `${currentUser.completed_orders_count} ta`;
     }
+    updateHistoryLimitIndicators();
+  }
+
+  const MAX_AUDIO_HISTORY = 10;
+  const MAX_VIDEO_HISTORY = 5;
+
+  function getActiveHistoryCounts() {
+    const audioCnt = Number(currentUser?.active_audio_orders_count || 0);
+    const videoCnt = Number(currentUser?.active_video_orders_count || 0);
+    const audioMax = Number(currentUser?.max_audio_orders || MAX_AUDIO_HISTORY);
+    const videoMax = Number(currentUser?.max_video_orders || MAX_VIDEO_HISTORY);
+    return { audioCnt, videoCnt, audioMax, videoMax };
+  }
+
+  function updateHistoryLimitIndicators(overrideAudio = null, overrideVideo = null) {
+    const counts = getActiveHistoryCounts();
+    const aCnt = typeof overrideAudio === "number" ? overrideAudio : counts.audioCnt;
+    const vCnt = typeof overrideVideo === "number" ? overrideVideo : counts.videoCnt;
+
+    const audioPill = document.getElementById("orders-limit-audio-badge");
+    const videoPill = document.getElementById("orders-limit-video-badge");
+    const captionEl = document.getElementById("orders-limit-caption");
+    if (audioPill) {
+      audioPill.textContent = `🎵 Audio: ${aCnt}/${counts.audioMax}`;
+      audioPill.classList.toggle("limit-pill--full", aCnt >= counts.audioMax);
+    }
+    if (videoPill) {
+      videoPill.textContent = `🎬 Video: ${vCnt}/${counts.videoMax}`;
+      videoPill.classList.toggle("limit-pill--full", vCnt >= counts.videoMax);
+    }
+    if (captionEl) {
+      if (aCnt >= counts.audioMax || vCnt >= counts.videoMax) {
+        const fullParts = [];
+        if (aCnt >= counts.audioMax) fullParts.push(`Audio (${aCnt}/${counts.audioMax})`);
+        if (vCnt >= counts.videoMax) fullParts.push(`Video (${vCnt}/${counts.videoMax})`);
+        captionEl.innerHTML = `<span style="color:#fca5a5;">⚠️ ${fullParts.join(" va ")} limiti to'lgan — yangi yaratish uchun birortasini o'chiring.</span>`;
+      } else {
+        captionEl.textContent = `ℹ️ Saqlash limiti: ko'pi bilan ${counts.audioMax} ta audio va ${counts.videoMax} ta video tabrik.`;
+      }
+    }
+
+    const warnBox = document.getElementById("history-limit-warning");
+    const warnText = document.getElementById("history-limit-warning-text");
+    if (warnBox && warnText && currentUser) {
+      const isFull = isVideoModeActive ? (vCnt >= counts.videoMax) : (aCnt >= counts.audioMax);
+      if (isFull) {
+        warnBox.classList.remove("hidden");
+        warnText.textContent = isVideoModeActive
+          ? `⚠️ Tarix bo'limida ko'pi bilan ${counts.videoMax} ta video tabrik saqlash mumkin (${vCnt}/${counts.videoMax}). Yangi video yaratish uchun avval Tarixdan birortasini o'chiring.`
+          : `⚠️ Tarix bo'limida ko'pi bilan ${counts.audioMax} ta audio tabrik saqlash mumkin (${aCnt}/${counts.audioMax}). Yangi audio yaratish uchun avval Tarixdan birortasini o'chiring.`;
+      } else {
+        warnBox.classList.add("hidden");
+      }
+    }
   }
 
   window.toggleProfileEditMenu = function (e) {
@@ -1502,38 +1556,103 @@
         orderPriceEl.innerHTML = `<span style="color:var(--accent-gold); font-weight:700;">${cost} Tanga</span>`;
       }
     }
+    updateHistoryLimitIndicators();
   };
 
   let activePhotoThumbUrls = [];
+  let nextPhotoUid = 1;
+  let photoBatchGen = 0;
+  let activePhotoPrestagePromise = null;
+  let activePhotoProgressHook = null;
 
-  async function cloneSmallFileToMemory(file, fallbackName) {
-    try {
-      const buf = await file.arrayBuffer();
-      return new File([buf], file.name || fallbackName, { type: file.type || "image/jpeg" });
-    } catch (e) {
-      return file;
+  async function readFileToMemoryBuffer(file) {
+    if (typeof file.arrayBuffer === "function") {
+      try {
+        const ab = await file.arrayBuffer();
+        if (ab && ab.byteLength > 0) return ab;
+      } catch (e) {}
     }
+    return await readFileViaFileReader(file);
   }
 
-  function optimizePhotoFile(file) {
-    return new Promise((resolve) => {
-      if (!file.type || !file.type.startsWith("image/") || file.size <= 500 * 1024) {
-        cloneSmallFileToMemory(file, "photo.jpg").then(resolve);
-        return;
-      }
+  async function decodeImageFromBlob(memBlob) {
+    if (typeof createImageBitmap === "function") {
+      try {
+        const bmp = await createImageBitmap(memBlob);
+        if (bmp && bmp.width > 0 && bmp.height > 0) {
+          return {
+            width: bmp.width,
+            height: bmp.height,
+            drawable: bmp,
+            close: () => { try { bmp.close(); } catch (e) {} }
+          };
+        }
+        try { bmp.close(); } catch (e) {}
+      } catch (e) {}
+    }
+    return await new Promise((resolve, reject) => {
       const img = new Image();
-      const url = URL.createObjectURL(file);
+      const url = URL.createObjectURL(memBlob);
       img.onload = () => {
-        URL.revokeObjectURL(url);
-        let w = img.width;
-        let h = img.height;
-        const maxDim = 1280;
+        resolve({
+          width: img.naturalWidth || img.width,
+          height: img.naturalHeight || img.height,
+          drawable: img,
+          close: () => { try { URL.revokeObjectURL(url); } catch (e) {} }
+        });
+      };
+      img.onerror = () => {
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        reject(new Error("Rasm dekod qilinmadi"));
+      };
+      img.src = url;
+    });
+  }
+
+  function makeTinyThumbDataUrl(drawable, srcW, srcH) {
+    const thumbSize = 120;
+    const scale = Math.max(thumbSize / srcW, thumbSize / srcH);
+    const drawW = Math.round(srcW * scale);
+    const drawH = Math.round(srcH * scale);
+    const dx = Math.round((thumbSize - drawW) / 2);
+    const dy = Math.round((thumbSize - drawH) / 2);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = thumbSize;
+    canvas.height = thumbSize;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(drawable, dx, dy, drawW, drawH);
+    return canvas.toDataURL("image/jpeg", 0.74);
+  }
+
+  async function preparePhotoEntry(rawFile) {
+    const buf = await readFileToMemoryBuffer(rawFile);
+    if (!buf || buf.byteLength <= 0) {
+      throw new Error("Bo'sh fayl");
+    }
+    const mime = rawFile.type || "image/jpeg";
+    const memBlob = new Blob([buf], { type: mime });
+    const decoded = await decodeImageFromBlob(memBlob);
+
+    try {
+      const srcW = decoded.width;
+      const srcH = decoded.height;
+      const thumbUrl = makeTinyThumbDataUrl(decoded.drawable, srcW, srcH);
+
+      const maxDim = 1440;
+      const origName = rawFile.name || "photo.jpg";
+      const isStandardImg = /^image\/(jpeg|jpg|png|webp)$/i.test(mime) || /\.(jpe?g|png|webp)$/i.test(origName);
+      let finalFile = null;
+
+      if (srcW > maxDim || srcH > maxDim || buf.byteLength > 450 * 1024 || !isStandardImg) {
+        let w = srcW;
+        let h = srcH;
         if (w > maxDim || h > maxDim) {
           if (w > h) {
-            h = Math.round((h * maxDim) / w);
+            h = Math.max(1, Math.round((h * maxDim) / w));
             w = maxDim;
           } else {
-            w = Math.round((w * maxDim) / h);
+            w = Math.max(1, Math.round((w * maxDim) / h));
             h = maxDim;
           }
         }
@@ -1541,43 +1660,278 @@
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, w, h);
-        canvas.toBlob((blob) => {
-          if (blob && blob.size < file.size) {
-            const cleanName = (file.name || "photo.jpg").replace(/\.[^.]+$/, ".jpg");
-            const optimized = new File([blob], cleanName, { type: "image/jpeg" });
-            resolve(optimized);
-          } else {
-            cloneSmallFileToMemory(file, "photo.jpg").then(resolve);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(decoded.drawable, 0, 0, w, h);
+
+        const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.88));
+        if (blob && blob.size > 0 && (blob.size < buf.byteLength || !isStandardImg || srcW > maxDim || srcH > maxDim)) {
+          const cleanName = origName.replace(/\.[^.]+$/, "") + ".jpg";
+          finalFile = new File([blob], cleanName, { type: "image/jpeg" });
+        }
+      }
+
+      if (!finalFile) {
+        finalFile = new File([buf], origName, { type: mime });
+      }
+
+      return {
+        uid: nextPhotoUid++,
+        slot: -1,
+        origName,
+        origSize: rawFile.size || buf.byteLength,
+        file: finalFile,
+        thumbUrl,
+        stageState: "pending",
+        stageError: null,
+        stageBytes: 0,
+        stagedDraftId: null,
+        batchGen: photoBatchGen,
+      };
+    } finally {
+      decoded.close();
+    }
+  }
+
+  function allocatePhotoSlot() {
+    const used = new Set(selectedVideoPhotos.map((p) => p.slot));
+    for (let s = 0; s < 70; s++) {
+      if (!used.has(s)) return s;
+    }
+    return Math.min(69, selectedVideoPhotos.length);
+  }
+
+  function updatePhotoTileBadge(entry) {
+    const badge = document.getElementById(`thumb-stage-${entry.uid}`);
+    if (!badge) return;
+    badge.className = "thumb-stage-badge";
+    if (entry.stageState === "done") {
+      badge.classList.add("thumb-stage-badge--done");
+      badge.textContent = "✓";
+    } else if (entry.stageState === "uploading") {
+      badge.textContent = "⏳";
+    } else if (entry.stageState === "error") {
+      badge.classList.add("thumb-stage-badge--err");
+      badge.textContent = "!";
+    } else {
+      badge.textContent = "";
+    }
+  }
+
+  function updatePhotosStatusLine() {
+    const statusText = document.getElementById("video-photos-status-text");
+    if (!statusText) return;
+    const count = selectedVideoPhotos.length;
+    if (count < 10) {
+      statusText.innerHTML = `<span style="color:#ef4444;">⚠️ Yana kamida ${10 - count} ta rasm qo'shing (${count}/10)</span>`;
+      return;
+    }
+    const doneCount = selectedVideoPhotos.filter((p) => p.stageState === "done").length;
+    const uploadingCount = selectedVideoPhotos.filter((p) => p.stageState === "uploading").length;
+    if (doneCount === count) {
+      statusText.innerHTML = `<span style="color:var(--accent-emerald);">✅ ${count} ta rasm tayyor va serverga yuklandi</span>`;
+    } else if (uploadingCount > 0 || doneCount > 0) {
+      statusText.innerHTML = `<span style="color:var(--accent-gold);">⏳ ${count} ta rasm tayyor (${doneCount}/${count} yuklandi...)</span>`;
+    } else {
+      statusText.innerHTML = `<span style="color:var(--accent-emerald);">✅ ${count} ta rasm tayyor (har 4s, 3-rasmda effekt)</span>`;
+    }
+  }
+
+  async function startPhotosBackgroundPrestage(opts = {}) {
+    const { retryErrors = false, isUserSubmit = false } = opts;
+    if (!isUserSubmit && (!isVideoModeActive || (currentUser && getActiveHistoryCounts().videoCnt >= getActiveHistoryCounts().videoMax))) {
+      return;
+    }
+
+    if (activePhotoPrestagePromise) {
+      await activePhotoPrestagePromise.catch(() => {});
+    }
+
+    const genAtStart = photoBatchGen;
+    const runner = async () => {
+      let draft;
+      try {
+        draft = await ensureDraftSession(false);
+      } catch (err) {
+        if (isUserSubmit) throw err;
+        return;
+      }
+
+      const workList = selectedVideoPhotos.filter((entry) => {
+        if (entry.stagedDraftId !== draft.draftId && entry.stageState === "done") {
+          entry.stageState = "pending";
+          entry.stageBytes = 0;
+        }
+        if (entry.stageState === "done") return false;
+        if (entry.stageState === "error" && !retryErrors) return false;
+        return entry.stageState !== "uploading";
+      });
+
+      if (workList.length === 0) return;
+
+      let cursor = 0;
+      const concurrency = Math.min(4, workList.length);
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (true) {
+          if (photoBatchGen !== genAtStart) return;
+          const idx = cursor++;
+          if (idx >= workList.length) break;
+          const entry = workList[idx];
+          if (!selectedVideoPhotos.includes(entry)) continue;
+
+          entry.stageState = "uploading";
+          entry.stageError = null;
+          entry.stageBytes = 0;
+          entry.stagedDraftId = draft.draftId;
+          updatePhotoTileBadge(entry);
+          updatePhotosStatusLine();
+
+          try {
+            const file = entry.file;
+            if (file.size <= (draft.chunkSize || 1572864)) {
+              await uploadSingleChunk(
+                draft.draftId,
+                "video_photo",
+                entry.slot,
+                0,
+                1,
+                true,
+                file.name || `photo_${entry.slot}.jpg`,
+                file,
+                `Rasm #${entry.slot + 1}`
+              );
+              entry.stageBytes = file.size || 1;
+              if (typeof activePhotoProgressHook === "function") {
+                activePhotoProgressHook(entry.stageBytes, entry);
+              }
+            } else {
+              await uploadFileRobustToDraft(
+                draft.draftId,
+                draft.chunkSize || 1572864,
+                "video_photo",
+                entry.slot,
+                file,
+                `Rasm #${entry.slot + 1}`,
+                () => photoBatchGen !== genAtStart || !selectedVideoPhotos.includes(entry),
+                (delta) => {
+                  entry.stageBytes += delta;
+                  if (typeof activePhotoProgressHook === "function") {
+                    activePhotoProgressHook(delta, entry);
+                  }
+                }
+              );
+            }
+
+            if (photoBatchGen === genAtStart && selectedVideoPhotos.includes(entry)) {
+              entry.stageState = "done";
+              entry.stageError = null;
+              updatePhotoTileBadge(entry);
+              updatePhotosStatusLine();
+            }
+          } catch (err) {
+            if (err && err.draftExpired) {
+              activeDraft = null;
+              selectedVideoPhotos.forEach((p) => {
+                p.stageState = "pending";
+                p.stageBytes = 0;
+                p.stagedDraftId = null;
+              });
+              if (isUserSubmit) throw err;
+              return;
+            }
+            if (selectedVideoPhotos.includes(entry)) {
+              entry.stageState = "error";
+              entry.stageError = err?.message || "Yuklashda xatolik";
+              updatePhotoTileBadge(entry);
+              updatePhotosStatusLine();
+            }
+            if (isUserSubmit) throw err;
           }
-        }, "image/jpeg", 0.85);
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        cloneSmallFileToMemory(file, "photo.jpg").then(resolve);
-      };
-      img.src = url;
-    });
+        }
+      });
+
+      await Promise.all(workers);
+    };
+
+    const p = runner();
+    activePhotoPrestagePromise = p;
+    try {
+      await p;
+    } finally {
+      if (activePhotoPrestagePromise === p) {
+        activePhotoPrestagePromise = null;
+      }
+    }
   }
 
   window.handleVideoPhotosSelected = async function (e) {
-    const files = Array.from(e.target.files || []);
-    if (!files.length) return;
+    const rawFiles = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!rawFiles.length) return;
 
-    for (const f of files) {
-      if (!selectedVideoPhotos.some(p => p.name === f.name && Math.abs(p.size - f.size) < 100)) {
-        if (selectedVideoPhotos.length < 70) {
-          try {
-            const opt = await optimizePhotoFile(f);
-            selectedVideoPhotos.push(opt);
-          } catch (err) {
-            selectedVideoPhotos.push(f);
-          }
-        }
+    const candidates = [];
+    for (const f of rawFiles) {
+      const dupInCurrent = selectedVideoPhotos.some(
+        (p) => p.origName === f.name && Math.abs((p.origSize || 0) - (f.size || 0)) < 100
+      );
+      const dupInBatch = candidates.some(
+        (c) => c.name === f.name && Math.abs((c.size || 0) - (f.size || 0)) < 100
+      );
+      if (!dupInCurrent && !dupInBatch && selectedVideoPhotos.length + candidates.length < 70) {
+        candidates.push(f);
       }
     }
-    e.target.value = "";
+    if (!candidates.length) return;
+
+    const prevContainer = document.getElementById("video-photos-preview-container");
+    const statusText = document.getElementById("video-photos-status-text");
+    if (prevContainer) prevContainer.classList.remove("hidden");
+    if (statusText) {
+      statusText.innerHTML = `<span style="color:var(--accent-gold);">⏳ ${candidates.length} ta rasm tezlashtirilmoqda...</span>`;
+    }
+
+    const genAtPick = photoBatchGen;
+    const results = new Array(candidates.length).fill(null);
+    const failedNames = [];
+    let cursor = 0;
+    const decodeWorkers = Math.min(4, candidates.length);
+
+    await Promise.all(
+      Array.from({ length: decodeWorkers }, async () => {
+        while (true) {
+          if (photoBatchGen !== genAtPick) return;
+          const idx = cursor++;
+          if (idx >= candidates.length) break;
+          const f = candidates[idx];
+          try {
+            const entry = await preparePhotoEntry(f);
+            results[idx] = entry;
+          } catch (err) {
+            failedNames.push(f.name || `Rasm ${idx + 1}`);
+          }
+        }
+      })
+    );
+
+    if (photoBatchGen !== genAtPick) return;
+
+    for (const entry of results) {
+      if (entry && selectedVideoPhotos.length < 70) {
+        entry.slot = allocatePhotoSlot();
+        selectedVideoPhotos.push(entry);
+      }
+    }
+
     renderVideoPhotosGallery();
+    if (failedNames.length > 0) {
+      const previewList = failedNames.slice(0, 5).join(", ");
+      const extraNote = failedNames.length > 5 ? ` va yana ${failedNames.length - 5} ta` : "";
+      alert(`⚠️ Quyidagi ${failedNames.length} ta rasm o'qilmadi yoki formati mos kelmadi: ${previewList}${extraNote}`);
+    }
+
+    if (selectedVideoPhotos.length > 0) {
+      startPhotosBackgroundPrestage({ retryErrors: false, isUserSubmit: false }).catch(() => {});
+    }
   };
 
   window.removeSelectedPhoto = function (idx) {
@@ -1586,6 +1940,7 @@
   };
 
   window.clearSelectedPhotos = function () {
+    photoBatchGen++;
     selectedVideoPhotos = [];
     const input = document.getElementById("input-video-photos");
     if (input) input.value = "";
@@ -1595,7 +1950,6 @@
   function renderVideoPhotosGallery() {
     const countBadge = document.getElementById("photo-counter-badge");
     const prevContainer = document.getElementById("video-photos-preview-container");
-    const statusText = document.getElementById("video-photos-status-text");
     const grid = document.getElementById("video-photos-grid");
 
     if (!countBadge || !prevContainer || !grid) return;
@@ -1615,21 +1969,26 @@
     }
 
     prevContainer.classList.remove("hidden");
+    updatePhotosStatusLine();
 
-    if (count < 10) {
-      statusText.innerHTML = `<span style="color:#ef4444;">⚠️ Yana kamida ${10 - count} ta rasm qo'shing (${count}/10)</span>`;
-    } else if (count >= 10 && count <= 70) {
-      statusText.innerHTML = `<span style="color:var(--accent-emerald);">✅ ${count} ta rasm tayyor (har 4s, 3-rasmda effekt)</span>`;
-    } else {
-      statusText.innerHTML = `<span style="color:#f59e0b;">⚠️ 70 ta rasm me'yori to'ldi</span>`;
-    }
+    grid.innerHTML = selectedVideoPhotos.map((entry, idx) => {
+      let src = entry.thumbUrl || "";
+      if (!src && entry.file) {
+        src = URL.createObjectURL(entry.file);
+        activePhotoThumbUrls.push(src);
+      }
+      const badgeCls = entry.stageState === "done"
+        ? "thumb-stage-badge thumb-stage-badge--done"
+        : (entry.stageState === "error" ? "thumb-stage-badge thumb-stage-badge--err" : "thumb-stage-badge");
+      const badgeTxt = entry.stageState === "done"
+        ? "✓"
+        : (entry.stageState === "uploading" ? "⏳" : (entry.stageState === "error" ? "!" : ""));
 
-    grid.innerHTML = selectedVideoPhotos.map((file, idx) => {
-      const url = URL.createObjectURL(file);
-      activePhotoThumbUrls.push(url);
       return `
-        <div class="photo-thumb-item" title="${escapeHtml(file.name)}">
-          <img src="${url}" alt="Photo ${idx+1}">
+        <div class="photo-thumb-item" title="${escapeHtml(entry.origName || 'Rasm')}">
+          <img src="${src}" alt="Rasm ${idx + 1}" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+          <div class="photo-thumb-fallback"><span>🖼️</span><span>${idx + 1}</span></div>
+          <span id="thumb-stage-${entry.uid}" class="${badgeCls}">${badgeTxt}</span>
           <div class="thumb-del" onclick="removeSelectedPhoto(${idx})" title="O'chirish">×</div>
         </div>
       `;
@@ -1677,6 +2036,18 @@
         alert("Iltimos, boshlovchining reklama videosini yuklang!");
         return;
       }
+    }
+
+    const { audioCnt, videoCnt, audioMax, videoMax } = getActiveHistoryCounts();
+    if (isVideoModeActive && videoCnt >= videoMax) {
+      alert(`⚠️ Buyurtmalar tarixida ko'pi bilan ${videoMax} ta video tabrik saqlash mumkin (${videoCnt}/${videoMax}).\n\nYangi video tabrik yaratish uchun avval 'Tarix' bo'limidan birortasini o'chiring!`);
+      switchTab("orders");
+      return;
+    }
+    if (!isVideoModeActive && audioCnt >= audioMax) {
+      alert(`⚠️ Buyurtmalar tarixida ko'pi bilan ${audioMax} ta audio tabrik saqlash mumkin (${audioCnt}/${audioMax}).\n\nYangi audio tabrik yaratish uchun avval 'Tarix' bo'limidan birortasini o'chiring!`);
+      switchTab("orders");
+      return;
     }
 
     const totalAllowed = 3 + (currentUser?.extra_trials || 0);
@@ -1785,6 +2156,15 @@
     }
 
     try {
+      await refreshUserInfo();
+      const { audioCnt, videoCnt, audioMax, videoMax } = getActiveHistoryCounts();
+      if (isVideoModeActive && videoCnt >= videoMax) {
+        throw new Error(`Buyurtmalar tarixida ko'pi bilan ${videoMax} ta video tabrik saqlash mumkin (${videoCnt}/${videoMax}). Avval 'Tarix' bo'limidan birortasini o'chiring.`);
+      }
+      if (!isVideoModeActive && audioCnt >= audioMax) {
+        throw new Error(`Buyurtmalar tarixida ko'pi bilan ${audioMax} ta audio tabrik saqlash mumkin (${audioCnt}/${audioMax}). Avval 'Tarix' bo'limidan birortasini o'chiring.`);
+      }
+
       const draft = await ensureDraftSession(false);
       const draftId = draft.draftId;
       const chunkSize = draft.chunkSize || 1572864;
@@ -1795,11 +2175,16 @@
         (originalFile.size || 1) +
         (specialFile.size || 1) +
         (isVideoModeActive
-          ? photosToSend.reduce((acc, f) => acc + (f.size || 1), 0) + (hostVideoFile?.size || 1)
+          ? photosToSend.reduce((acc, p) => acc + (p.file?.size || 1), 0) + (hostVideoFile?.size || 1)
           : 0)
       );
 
-      let photosUploadedBytes = 0;
+      let photosUploadedBytes = isVideoModeActive
+        ? photosToSend.reduce((acc, p) => (
+            (p.stageState === "done" && p.stagedDraftId === draftId) ? acc + (p.file?.size || p.stageBytes || 1) : acc
+          ), 0)
+        : 0;
+
       const computeProgressPct = () => {
         const jOrig = draft.jobs?.original_recording;
         const jSpec = draft.jobs?.special_music;
@@ -1841,39 +2226,35 @@
       await ensureFieldStaged("original_recording", originalFile, "status-badge-original", "Suhbat audiosi");
       await ensureFieldStaged("special_music", specialFile, "status-badge-special", "Maxsus musiqa");
 
-      // 3. Video Mode: Photos (2 concurrent small uploads) + Host promo video (eager pre-staged)
+      // 3. Video Mode: Photos (4 concurrent pre-staged / direct uploads) + Host promo video
       if (isVideoModeActive) {
-        let nextPhotoIdx = 0;
-        const workerCount = Math.min(2, photosToSend.length);
-        const photoWorkers = Array.from({ length: workerCount }, async () => {
-          while (true) {
-            const idx = nextPhotoIdx++;
-            if (idx >= photosToSend.length) break;
-            const photo = photosToSend[idx];
-            await uploadFileRobustToDraft(
-              draftId,
-              chunkSize,
-              "video_photo",
-              idx,
-              photo,
-              `Rasmlar (${idx + 1}/${photosToSend.length})`,
-              null,
-              (delta) => {
-                photosUploadedBytes += delta;
-                const pct = computeProgressPct();
-                setProgress(pct, `${pct}% — Rasmlar (${idx + 1}/${photosToSend.length}) yuklanmoqda...`);
-              }
-            );
+        activePhotoProgressHook = (delta) => {
+          photosUploadedBytes += delta;
+          const pct = computeProgressPct();
+          const doneCnt = photosToSend.filter((p) => p.stageState === "done").length;
+          setProgress(pct, `${pct}% — Rasmlar (${Math.min(doneCnt + 1, photosToSend.length)}/${photosToSend.length}) yuklanmoqda...`);
+        };
+        try {
+          await startPhotosBackgroundPrestage({ retryErrors: true, isUserSubmit: true });
+          const remainingPhotos = photosToSend.filter((p) => p.stageState !== "done");
+          if (remainingPhotos.length > 0) {
+            await startPhotosBackgroundPrestage({ retryErrors: true, isUserSubmit: true });
           }
-        });
-        await Promise.all(photoWorkers);
+        } finally {
+          activePhotoProgressHook = null;
+        }
+
+        const stillFailed = photosToSend.find((p) => p.stageState !== "done");
+        if (stillFailed) {
+          throw new Error(stillFailed.stageError || `"${stillFailed.origName}" rasmini yuklab bo'lmadi. Iltimos, qayta urinib ko'ring.`);
+        }
 
         if (hostVideoFile) {
           await ensureFieldStaged("host_video", hostVideoFile, "status-badge-host-video", "Reklama videosi");
         }
       }
 
-      // 4. Finalize staged order on server with latest form metadata
+      // 4. Finalize staged order on server with latest form metadata & exact kept photo slot order
       setProgress(96, "96% — Fayllar tekshirilmoqda va navbatga qo'yilmoqda...");
       const finalizeCtrl = new AbortController();
       const finalizeTid = setTimeout(() => finalizeCtrl.abort(), 90000);
@@ -1892,6 +2273,7 @@
           custom_starter_track_id: starterTrack || null,
           custom_wishes_track_id: wishesTrack || null,
           custom_ending_track_id: endingTrack || null,
+          photo_slots: isVideoModeActive ? photosToSend.map((p) => p.slot) : null,
         }),
         signal: finalizeCtrl.signal
       }).finally(() => clearTimeout(finalizeTid));
@@ -1933,6 +2315,7 @@
       if (document.getElementById("input-wishes-end")) document.getElementById("input-wishes-end").value = "";
 
       // Reset Video Mode inputs
+      photoBatchGen++;
       selectedVideoPhotos = [];
       hostVideoFile = null;
       renderVideoPhotosGallery();
@@ -2360,6 +2743,15 @@
       });
       if (!res.ok) throw new Error("Buyurtmalarni yuklab bo'lmadi");
       const orders = await res.json();
+
+      const activeNonFailed = orders.filter((o) => !["failed", "cancelled"].includes(o.status));
+      const liveAudioCnt = activeNonFailed.filter((o) => !o.is_video_mode).length;
+      const liveVideoCnt = activeNonFailed.filter((o) => o.is_video_mode).length;
+      if (currentUser) {
+        currentUser.active_audio_orders_count = liveAudioCnt;
+        currentUser.active_video_orders_count = liveVideoCnt;
+      }
+      updateHistoryLimitIndicators(liveAudioCnt, liveVideoCnt);
 
       if (orders.length === 0) {
         listEl.innerHTML = `

@@ -18,6 +18,10 @@ class UserInfo(BaseModel):
     is_pinned: Optional[bool] = False
     seasonal_effects_enabled: Optional[bool] = True
     completed_orders_count: Optional[int] = 0
+    active_audio_orders_count: int = 0
+    active_video_orders_count: int = 0
+    max_audio_orders: int = 10
+    max_video_orders: int = 5
     is_admin: bool
     avatar_url: Optional[str] = None
 
